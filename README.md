@@ -25,6 +25,19 @@ Flask + SQLite + 순수 JavaScript이고, CKEditor 5와 Sortable.js는 `app/stat
 
 > 문서 번호는 사용자별로 1부터 순서대로 붙으며, 편집창 하단에 `문서 #3`처럼 표시됩니다. 제목이 같은 문서가 여럿이면 `memo://제목`은 가장 최근에 수정한 문서로 연결되므로, 정확히 가리키려면 번호를 쓰세요.
 
+## 설치 0. Proxmox 원터치 (LXC 자동 생성 + 설치)
+
+Proxmox **호스트 셸**(웹 화면 → 노드 이름 → Shell)에서 root로 한 줄만 실행하면 LXC 컨테이너(Debian 12)를 만들고 앱까지 설치합니다.
+
+```bash
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/아이디/keep-clone/main/deploy/proxmox-install.sh)"
+```
+
+- 저장소 주소, (Private이면) GitHub 토큰, 관리자 계정을 물어봅니다. 나머지는 자동(ID=다음 빈 번호, 디스크 4GB, RAM 512MB, DHCP).
+- Private 저장소는 raw 주소를 받을 수 없으니, 스크립트 내용을 호스트 셸에서 `nano /root/keep-install.sh`로 붙여 넣고 `bash /root/keep-install.sh` 로 실행하세요.
+- 질문 없이: `KEEP_REPO=... CT_ID=120 CT_IP=192.168.0.50/24 CT_GW=192.168.0.1 CT_RAM=1024 bash proxmox-install.sh` (그 외 `CT_DISK`, `CT_STORAGE`, `CT_BRIDGE` 등)
+- 업데이트: `pct exec 컨테이너ID -- keep-update`
+
 ## 설치 A. Docker (LXC 또는 VM 안에서)
 
 LXC라면 만들 때 **Options → Features → Nesting, keyctl** 을 켜 두세요.
@@ -95,7 +108,7 @@ app/app.py            Flask API (사용자·메모·라벨·잠금·버전·알�
 app/static/           index.html, style.css, app.js
 app/static/vendor/    CKEditor 5, Sortable.js (오프라인 내장)
 Dockerfile, docker-compose.yml
-deploy/               systemd 서비스, LXC 설치 스크립트
+deploy/               systemd 서비스, LXC 설치 스크립트, Proxmox 원터치 설치 스크립트
 ```
 
 ## 로컬에서 시험해 보기
