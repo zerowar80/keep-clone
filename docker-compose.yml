@@ -1,0 +1,23 @@
+services:
+  keep:
+    build: .
+    container_name: keep
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # 관리자 계정을 미리 만들고 싶다면 두 줄을 채우세요. 비워 두면 첫 접속 때 화면에서 만듭니다.
+      KEEP_ADMIN_USER: ""
+      KEEP_ADMIN_PASSWORD: ""
+      # 회원가입 허용(1) / 관리자만 계정 생성(0, 기본)
+      KEEP_ALLOW_SIGNUP: "0"
+      KEEP_TRASH_DAYS: "7"
+      KEEP_MAX_REVISIONS: "10"
+      # 알림 푸시 기본 주소(선택): ntfy / Discord / Slack 웹훅. 사용자별 주소는 설정 화면에서 지정
+      KEEP_WEBHOOK_URL: ""
+      # HTTPS 리버스 프록시 뒤에서 쓸 때 1 로 설정
+      KEEP_COOKIE_SECURE: "0"
+      # 프록시가 Host 를 바꿔 전달하는 경우 허용할 주소 (쉼표 구분) 예: keep.example.com
+      KEEP_TRUSTED_ORIGINS: ""
+    volumes:
+      - ./data:/data

@@ -1,0 +1,17 @@
+[Unit]
+Description=Keep Clone (self-hosted notes)
+After=network.target
+
+[Service]
+Type=simple
+User=keep
+Group=keep
+WorkingDirectory=/opt/keep/app
+EnvironmentFile=/etc/keep.env
+# 워커 1개 고정 (알림 스케줄러와 잠금 상태를 한 프로세스에서 관리)
+ExecStart=/opt/keep/venv/bin/gunicorn -b 0.0.0.0:8080 -w 1 --threads 8 app:app
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
