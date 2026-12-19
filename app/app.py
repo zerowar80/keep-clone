@@ -9,18 +9,21 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 import urllib.request
 import uuid
+import zipfile
 from datetime import datetime
 from functools import wraps
 from urllib.parse import urlparse
 
 import bleach
 from bleach.css_sanitizer import CSSSanitizer
-from flask import Flask, abort, g, jsonify, request, send_from_directory, session
+from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -38,6 +41,16 @@ DEFAULT_WEBHOOK = os.environ.get("KEEP_WEBHOOK_URL", "")
 ALLOWED_EXT = {"png", "jpg", "jpeg", "gif", "webp"}
 MIN_PW = 4
 
+# ------------------------------------------------------------ 전체 백업/복원
+BACKUP_VERSION = 1
+BACKUP_DIR = os.path.join(DATA_DIR, "backups")
+AUTO_BACKUP_HOURS = float(os.environ.get("KEEP_AUTO_BACKUP_HOURS", "24"))   # 0 이하면 자동 백업 비활성
+AUTO_BACKUP_KEEP = int(os.environ.get("KEEP_AUTO_BACKUP_KEEP", "7"))        # 자동 백업 보관 개수
+PRE_RESTORE_KEEP = 3                                                         # 복원 직전 안전 백업 보관 개수
+RESTORE_MAX_BYTES = int(os.environ.get("KEEP_RESTORE_MAX_MB", "512")) * 1024 * 1024
+BACKUP_TABLES = ("users", "notes", "labels", "revisions", "uploads")
+BACKUP_FILE_RE = re.compile(r"[0-9a-f]{32}\.(png|jpg|jpeg|gif|webp)")
+
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
@@ -53,9 +66,10 @@ def _load_secret():
     return key
 
 
+BASE_MAX_CONTENT = 20 * 1024 * 1024
 app = Flask(__name__, static_folder=os.path.join(BASE_DIR, "static"), static_url_path="/static")
 app.secret_key = _load_secret()
-app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = BASE_MAX_CONTENT
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("KEEP_COOKIE_SECURE", "0") == "1"
 app.config["PERMANENT_SESSION_LIFETIME"] = 60 * 60 * 24 * 30
@@ -265,6 +279,23 @@ def close_db(_exc):
 
 
 # ============================================================ 보안 헤더 / CSRF
+# 복원·가져오기 업로드만 큰 요청 본문을 허용한다 (전역 한도는 그대로 유지).
+# gunicorn 워커 1개/스레드 8개 구조에서 해당 요청이 진행되는 짧은 창 동안에만
+# 한위가 커지므로, 일반 업로드(/api/upload)의 20MB 제한은 평시 그대로 적용된다.
+@app.before_request
+def restore_body_limit():
+    if request.path in ("/api/admin/restore", "/api/admin/import/takeout"):
+        g.big_body = True
+        app.config["MAX_CONTENT_LENGTH"] = RESTORE_MAX_BYTES
+
+
+@app.after_request
+def restore_body_limit_reset(resp):
+    if g.pop("big_body", False):
+        app.config["MAX_CONTENT_LENGTH"] = BASE_MAX_CONTENT
+    return resp
+
+
 @app.before_request
 def origin_check():
     if request.method in ("POST", "PUT", "DELETE", "PATCH"):
@@ -1182,6 +1213,545 @@ def uploaded(name):
     return resp
 
 
+# ============================================================ 전체 백업 · 복원 (관리자)
+def _collect_backup_rows(conn):
+    return {t: [dict(r) for r in conn.execute(f"SELECT * FROM {t}")] for t in BACKUP_TABLES}
+
+
+def _build_backup_zip(dest_path, conn=None):
+    """전체 데이터(사용자·메모·라벨·버전·업로드 파일)를 zip 하나로 만든다."""
+    own = conn is None
+    if own:
+        conn = sqlite3.connect(DB_PATH, timeout=15)
+        conn.row_factory = sqlite3.Row
+    try:
+        data = _collect_backup_rows(conn)
+        manifest = {
+            "format": "keep-clone-backup",
+            "version": BACKUP_VERSION,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "counts": {t: len(v) for t, v in data.items()},
+        }
+        tmp = dest_path + ".part"
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=1))
+            zf.writestr("data.json", json.dumps(data, ensure_ascii=False))
+            for r in conn.execute("SELECT name FROM uploads ORDER BY created_at"):
+                p = os.path.join(UPLOAD_DIR, r["name"])
+                if os.path.isfile(p):
+                    zf.write(p, "uploads/" + r["name"])
+        os.replace(tmp, dest_path)
+        return manifest
+    finally:
+        if own:
+            conn.close()
+        if os.path.exists(dest_path + ".part"):
+            try:
+                os.remove(dest_path + ".part")
+            except OSError:
+                pass
+
+
+def _list_backups(prefix=None):
+    if not os.path.isdir(BACKUP_DIR):
+        return []
+    out = []
+    for fn in os.listdir(BACKUP_DIR):
+        if not fn.endswith(".zip") or fn.endswith(".part"):
+            continue
+        if prefix and not fn.startswith(prefix):
+            continue
+        p = os.path.join(BACKUP_DIR, fn)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        out.append((fn, st.st_mtime, st.st_size))
+    out.sort(key=lambda x: x[1], reverse=True)
+    return out
+
+
+def _prune_backups(prefix, keep):
+    if keep <= 0:
+        return
+    for fn, _, _ in _list_backups(prefix)[keep:]:
+        try:
+            os.remove(os.path.join(BACKUP_DIR, fn))
+        except OSError:
+            pass
+
+
+def _run_auto_backup():
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    name = f"auto-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+    _build_backup_zip(os.path.join(BACKUP_DIR, name))
+    _prune_backups("auto-", AUTO_BACKUP_KEEP)
+    _prune_backups("pre-restore-", PRE_RESTORE_KEEP)
+    return name
+
+
+def auto_backup_loop():
+    while True:
+        try:
+            latest = _list_backups("auto-")
+            if not latest or time.time() - latest[0][1] >= AUTO_BACKUP_HOURS * 3600:
+                _run_auto_backup()
+        except Exception as e:  # noqa: BLE001
+            print("auto backup error:", e, flush=True)
+        time.sleep(max(60.0, AUTO_BACKUP_HOURS * 3600))
+
+
+def _read_backup_zip(zf):
+    names = set(zf.namelist())
+    if "manifest.json" not in names or "data.json" not in names:
+        raise ValueError("백업 파일 형식이 올바르지 않습니다 (manifest.json / data.json 없음)")
+    for n in ("manifest.json", "data.json"):
+        info = zf.getinfo(n)
+        if info.file_size > 512 * 1024 * 1024:
+            raise ValueError("백업 데이터가 너무 큽니다")
+    try:
+        manifest = json.loads(zf.read("manifest.json"))
+        data = json.loads(zf.read("data.json"))
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError("백업 파일이 손상되었거나 JSON 형식이 아닙니다") from None
+    if not isinstance(manifest, dict) or manifest.get("format") != "keep-clone-backup":
+        raise ValueError("이 앱용 백업 파일이 아닙니다")
+    if int(manifest.get("version", 0)) > BACKUP_VERSION:
+        raise ValueError("더 최신 버전의 백업입니다. 앱을 업데이트한 후 다시 시도하세요")
+    if not isinstance(data, dict) or not all(isinstance(data.get(t), list) for t in BACKUP_TABLES):
+        raise ValueError("백업 데이터가 올바르지 않습니다")
+    return manifest, data
+
+
+def _stage_uploads(zf):
+    """zip 안의 uploads/ 파일을 임시 디렉터리로 추출한다 (이름 검증으로 경로 이탈 차단)."""
+    stage = tempfile.mkdtemp(prefix="keep-restore-", dir=DATA_DIR)
+    try:
+        for name in zf.namelist():
+            if not name.startswith("uploads/"):
+                continue
+            base = name[len("uploads/"):]
+            if not base or "/" in base or not BACKUP_FILE_RE.fullmatch(base):
+                continue
+            with zf.open(name) as src, open(os.path.join(stage, base), "wb") as out:
+                shutil.copyfileobj(src, out, 256 * 1024)
+        return stage
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+
+
+def _sanitize_backup(data, file_set):
+    """참조가 끊긴 행(없는 사용자/라벨/이미지)을 정리하고 최소한 관리자 1명은 보장한다."""
+    users = [u for u in data["users"]
+             if isinstance(u, dict) and isinstance(u.get("id"), int) and u.get("username") and u.get("pass_hash")]
+    if not users:
+        raise ValueError("백업에 사용자 정보가 없습니다")
+    uids = {u["id"] for u in users}
+    if not any(u.get("is_admin") for u in users):
+        users.sort(key=lambda u: u["id"])
+        users[0]["is_admin"] = 1
+    labels = [l for l in data["labels"]
+              if isinstance(l, dict) and l.get("id") and l.get("name") and l.get("user_id") in uids]
+    lids = {l["id"] for l in labels}
+    notes = []
+    for n in data["notes"]:
+        if not isinstance(n, dict) or not n.get("id") or n.get("user_id") not in uids:
+            continue
+        try:
+            n["labels"] = json.dumps([x for x in json.loads(n.get("labels") or "[]") if x in lids])
+            n["images"] = json.dumps([x for x in json.loads(n.get("images") or "[]") if x in file_set])
+        except (ValueError, TypeError):
+            n["labels"], n["images"] = "[]", "[]"
+        notes.append(n)
+    nids = {n["id"] for n in notes}
+    revisions = [r for r in data["revisions"] if isinstance(r, dict) and r.get("note_id") in nids]
+    uploads = [u for u in data["uploads"]
+               if isinstance(u, dict) and u.get("name") in file_set and u.get("user_id") in uids]
+    return {"users": users, "notes": notes, "labels": labels, "revisions": revisions, "uploads": uploads}
+
+
+def _insert_rows(conn, table, rows):
+    cols = _cols(conn, table)
+    for row in rows:
+        vals = {k: v for k, v in row.items() if k in cols}
+        if not vals:
+            continue
+        qs = ",".join("?" * len(vals))
+        conn.execute(f"INSERT OR REPLACE INTO {table} ({','.join(vals)}) VALUES ({qs})", list(vals.values()))
+
+
+def _apply_backup_file(path):
+    """검증된 백업 zip으로 DB와 업로드 파일을 통째로 교체한다. 실패하면 아무것도 변하지 않는다."""
+    with zipfile.ZipFile(path) as zf:
+        _, data = _read_backup_zip(zf)
+        # 1) 업로드 파일을 임시 디렉터리로 추출하고 전체 데이터를 먼저 검증·정리한다
+        stage = _stage_uploads(zf)
+        try:
+            file_set = set(os.listdir(stage))
+            clean = _sanitize_backup(data, file_set)
+            # 2) 검증이 끝난 시점의 현재 상태를 안전 백업으로 보관
+            os.makedirs(BACKUP_DIR, exist_ok=True)
+            safety = f"pre-restore-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+            try:
+                _build_backup_zip(os.path.join(BACKUP_DIR, safety))
+            except Exception:  # noqa: BLE001
+                safety = None
+            # 3) DB 교체 (트랜잭션 — 중간 실패 시 롤백)
+            conn = sqlite3.connect(DB_PATH, timeout=15, isolation_level=None)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                for t in BACKUP_TABLES:
+                    conn.execute(f"DELETE FROM {t}")
+                for t in BACKUP_TABLES:
+                    _insert_rows(conn, t, clean[t])
+                conn.execute("COMMIT")
+            except BaseException:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+            finally:
+                conn.close()
+            # 4) 이미지를 제자리로 이동
+            for fn in file_set:
+                os.replace(os.path.join(stage, fn), os.path.join(UPLOAD_DIR, fn))
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+    _prune_backups("pre-restore-", PRE_RESTORE_KEEP)
+    if current_user() is None:
+        session.clear()  # 복원된 사용자 목록에 내 계정이 없으면 다음 요청부터 로그인 화면
+    return {"restored": {t: len(v) for t, v in clean.items()}, "safety_backup": safety}
+
+
+@app.get("/api/admin/backup")
+@admin_required
+def admin_backup_download():
+    fd, tmp = tempfile.mkstemp(suffix=".zip", prefix="keep-backup-")
+    os.close(fd)
+    try:
+        _build_backup_zip(tmp)
+        resp = send_file(tmp, as_attachment=True,
+                         download_name=f"keep-backup-{time.strftime('%Y%m%d-%H%M%S')}.zip")
+        resp.call_on_close(lambda: os.path.exists(tmp) and os.remove(tmp))
+        return resp
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+@app.get("/api/admin/backups")
+@admin_required
+def admin_backup_list():
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    out = []
+    for fn, mtime, size in _list_backups()[:50]:
+        kind = "auto" if fn.startswith("auto-") else "safety" if fn.startswith("pre-restore-") else "other"
+        out.append({"name": fn, "kind": kind, "size": size, "mtime": mtime})
+    return jsonify(out)
+
+
+def _restore_response(path):
+    try:
+        result = _apply_backup_file(path)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except zipfile.BadZipFile:
+        return jsonify({"error": "zip 형식의 백업 파일이 아닙니다"}), 400
+    except Exception:  # noqa: BLE001
+        app.logger.exception("restore failed")
+        return jsonify({"error": "복원 중 오류가 발생했습니다"}), 500
+    return jsonify({"ok": True, **result})
+
+
+@app.post("/api/admin/restore")
+@admin_required
+def admin_restore_upload():
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"error": "백업 파일(.zip)을 선택하세요"}), 400
+    fd, tmp = tempfile.mkstemp(suffix=".zip", prefix="keep-restore-upload-")
+    os.close(fd)
+    try:
+        f.save(tmp)
+        return _restore_response(tmp)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+@app.post("/api/admin/restore/local")
+@admin_required
+def admin_restore_local():
+    name = str((request.get_json(silent=True) or {}).get("name", ""))
+    if not re.fullmatch(r"(auto|pre-restore)-[\w.\-]+\.zip", name):
+        return jsonify({"error": "서버에 보관된 백업 파일만 복원할 수 있습니다"}), 400
+    path = os.path.join(BACKUP_DIR, name)
+    if not os.path.isfile(path):
+        abort(404)
+    return _restore_response(path)
+
+
+# ============================================================ 구글 테이크아웃 가져오기
+# takeout.google.com 에서 Keep만 골라 내려받은 zip 을 업로드하면
+# 요청을 보낸 관리자 계정 아래에 메모·체크리스트·라벨·이미지를 만들어 준다.
+# 기존 데이터는 수정·삭제하지 않고 새로 추가만 한다.
+TAKEOUT_MAX_ZIPS = 20                    # 한 번에 처리할 분할 zip 최대 개수
+TAKEOUT_ATTACH_MAX = 100 * 1024 * 1024   # 이보다 큰 첨부 파일은 건너뛴다 (바이트)
+TAKEOUT_COLORS = {"default": "default", "red": "red", "orange": "orange", "yellow": "yellow",
+                  "green": "green", "teal": "teal", "blue": "blue", "cerulean": "darkblue",
+                  "purple": "purple", "pink": "pink", "brown": "brown", "gray": "gray"}
+
+
+def _takeout_sec(usec, fallback):
+    """마이크로초 타임스탬프를 초 단위로 바꾼다. 이상한 값이면 fallback 을 쓴다."""
+    try:
+        v = float(usec) / 1e6
+    except (TypeError, ValueError):
+        return fallback
+    if v <= 0 or v > time.time() + 86400:
+        return fallback
+    return v
+
+
+def _takeout_under_keep(filename):
+    return "keep" in [p.lower() for p in filename.split("/")[:-1]]
+
+
+def _takeout_attachment_entry(names, index, folder, file_path):
+    """첨부 filePath 로 zip 안의 엔트리를 찾는다. 못 찾으면 None."""
+    rel = str(file_path or "").replace("\\", "/").lstrip("/")
+    if not rel or any(p == ".." for p in rel.split("/")):
+        return None
+    if folder:
+        exact = folder + "/" + rel
+        if exact in names:
+            return exact
+    for cand in index.get(rel.rsplit("/", 1)[-1].lower(), ()):
+        if cand in names:
+            return cand
+    return None
+
+
+def _import_takeout(paths):
+    """테이크아웃 zip 들에서 Keep 메모를 읽어 현재 관리자에게 추가한다. 가져오기 통계를 반환한다."""
+    uid = current_user()["id"]
+    now = time.time()
+    parsed, label_names, seen = [], [], set()
+    skipped = {"notes": 0, "duplicates": 0, "attachments": 0}
+    found = False
+    stage = tempfile.mkdtemp(prefix="keep-takeout-", dir=DATA_DIR)
+    staged = []  # DB 커밋이 끝난 뒤 UPLOAD_DIR 로 옮길 파일 이름
+    try:
+        for path in paths:
+            with zipfile.ZipFile(path) as zf:
+                names = set(zf.namelist())
+                note_entries = [i for i in zf.infolist()
+                                if not i.is_dir() and i.filename.lower().endswith(".json")
+                                and _takeout_under_keep(i.filename)]
+                if not note_entries:
+                    continue
+                found = True
+                index = {}
+                for i in zf.infolist():
+                    if not i.is_dir() and _takeout_under_keep(i.filename):
+                        index.setdefault(i.filename.rsplit("/", 1)[-1].lower(), []).append(i.filename)
+                # 라벨 이름 파일 (Keep/Labels.txt)
+                for i in zf.infolist():
+                    if (not i.is_dir() and i.filename.rsplit("/", 1)[-1].lower() == "labels.txt"
+                            and _takeout_under_keep(i.filename)):
+                        try:
+                            for line in zf.read(i).decode("utf-8", "replace").splitlines():
+                                nm = line.strip()[:50]
+                                if nm:
+                                    label_names.append(nm)
+                        except (OSError, KeyError):
+                            pass
+                        break
+                for info in note_entries:
+                    folder = "/".join(info.filename.split("/")[:-1])
+                    try:
+                        data = json.loads(zf.read(info))
+                    except (ValueError, OSError, UnicodeDecodeError):
+                        skipped["notes"] += 1
+                        continue
+                    if not isinstance(data, dict):
+                        skipped["notes"] += 1
+                        continue
+                    title = str(data.get("title") or "")[:500]
+                    items = clean_items([{"text": it.get("text", ""), "checked": it.get("isChecked")}
+                                         for it in (data.get("listContent") or []) if isinstance(it, dict)])
+                    raw_html = data.get("textContentHtml")
+                    raw_text = data.get("textContent")
+                    # textContentHtml 은 정화만 하고, textContent 는 항상 일반 텍스트로 이스케이프한다
+                    html_src = isinstance(raw_html, str) and bool(raw_html.strip())
+                    raw = raw_html if html_src else (raw_text if isinstance(raw_text, str) else "")
+                    note_labels = [str(lb.get("name") or "").strip()[:50]
+                                   for lb in (data.get("labels") or []) if isinstance(lb, dict)]
+                    note_labels = [x for x in note_labels if x]
+                    has_atts = any(isinstance(at, dict) for at in (data.get("attachments") or []))
+                    key = (title, raw, json.dumps(items, ensure_ascii=False, sort_keys=True),
+                           data.get("createdTimestampUsec"))
+                    if key in seen:
+                        skipped["duplicates"] += 1
+                        continue
+                    if not (title.strip() or raw.strip() or items or has_atts):
+                        skipped["notes"] += 1  # 완전히 빈 메모는 건너뛴다
+                        continue
+                    seen.add(key)
+                    created = _takeout_sec(data.get("createdTimestampUsec"), now)
+                    updated = _takeout_sec(data.get("userEditedTimestampUsec"), created)
+                    frags = []
+                    if raw.strip():
+                        frags.append(clean_html(raw) if html_src else text_to_html(raw, force_plain=True))
+                    for an in data.get("annotations") or []:
+                        if not isinstance(an, dict):
+                            continue
+                        url = str(an.get("url") or "")
+                        if url.startswith(("http://", "https://")):
+                            frags.append('<p><a href="{}">{}</a></p>'.format(
+                                htmllib.escape(url, quote=True), htmllib.escape(str(an.get("title") or url))))
+                    images = []
+                    for at in data.get("attachments") or []:
+                        if not isinstance(at, dict):
+                            continue
+                        mime = str(at.get("mimetype") or "")
+                        if mime and not mime.startswith("image/"):
+                            skipped["attachments"] += 1
+                            continue
+                        fp = str(at.get("filePath") or "")
+                        ext = fp.rsplit(".", 1)[-1].lower() if "." in fp else ""
+                        if ext not in ALLOWED_EXT:
+                            skipped["attachments"] += 1
+                            continue
+                        entry = _takeout_attachment_entry(names, index, folder, fp)
+                        if not entry:
+                            skipped["attachments"] += 1
+                            continue
+                        if zf.getinfo(entry).file_size > TAKEOUT_ATTACH_MAX:
+                            skipped["attachments"] += 1
+                            continue
+                        aname = f"{uuid.uuid4().hex}.{ext}"
+                        with zf.open(entry) as src, open(os.path.join(stage, aname), "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+                        staged.append(aname)
+                        images.append(aname)
+                        frags.append(f'<p><img src="/uploads/{aname}" alt=""></p>')
+                    parsed.append({"title": title, "frags": frags, "items": items, "labels": note_labels,
+                                   "images": images, "created": created, "updated": updated,
+                                   "pinned": bool(data.get("isPinned")),
+                                   "archived": bool(data.get("isArchived")) and not data.get("isPinned"),
+                                   "trashed": bool(data.get("isTrashed")),
+                                   "color": TAKEOUT_COLORS.get(str(data.get("color") or "").lower(), "default")})
+                    # images 는 이 메모의 첨부 파일 이름 목록이다 (아래에서 재사용)
+        if not found:
+            raise ValueError("테이크아웃 zip 에서 Keep 메모를 찾지 못했습니다. "
+                             "takeout.google.com 에서 Keep 만 선택해 내보낸 zip 인지 확인하세요")
+        # 라벨·메모·업로드 등록을 한 트랜잭션으로 처리한다 (중간 실패 시 아무것도 변하지 않는다)
+        conn = sqlite3.connect(DB_PATH, timeout=15, isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            label_ids = {r[1].lower(): r[0] for r in
+                         conn.execute("SELECT id, name FROM labels WHERE user_id=?", (uid,)).fetchall()}
+            new_labels = 0
+            for nm in label_names:
+                k = nm.lower()
+                if k in label_ids:
+                    continue
+                lid = uuid.uuid4().hex[:12]
+                conn.execute("INSERT INTO labels(id,user_id,name) VALUES (?,?,?)", (lid, uid, nm))
+                label_ids[k] = lid
+                new_labels += 1
+            num = conn.execute("SELECT COALESCE(MAX(num),0) FROM notes WHERE user_id=?", (uid,)).fetchone()[0]
+            # 같은 내용(제목·본문·생성 시각)이 이미 있으면 중복으로 간주하고 건너뛴다
+            existing = {(r[0], r[1], r[2]) for r in
+                        conn.execute("SELECT title, plain, created_at FROM notes WHERE user_id=?", (uid,)).fetchall()}
+            to_import = []
+            for n in sorted(parsed, key=lambda x: x["created"]):
+                content = "".join(n["frags"])
+                plain = html_to_plain(content)
+                if (n["title"], plain, n["created"]) in existing:
+                    skipped["duplicates"] += 1
+                    continue
+                to_import.append((n, content, plain))
+            # 실제 가져오기로 결정된 메모의 첨부만 남기고 나머지 임시 파일은 삭제한다
+            used = {a for n, _, _ in to_import for a in n["images"]}
+            for aname in staged:
+                if aname not in used:
+                    try:
+                        os.remove(os.path.join(stage, aname))
+                    except OSError:
+                        pass
+            staged = [a for a in staged if a in used]
+            imported = 0
+            for n, content, plain in to_import:
+                num += 1
+                conn.execute(
+                    "INSERT INTO notes (id,user_id,num,title,content,plain,type,items,color,pinned,archived,"
+                    "trashed,trashed_at,labels,images,position,created_at,updated_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (uuid.uuid4().hex, uid, num, n["title"], content, plain,
+                     "list" if n["items"] else "text", json.dumps(n["items"], ensure_ascii=False),
+                     n["color"], 1 if n["pinned"] else 0, 1 if n["archived"] else 0,
+                     1 if n["trashed"] else 0, now if n["trashed"] else None,
+                     json.dumps([label_ids[x.lower()] for x in n["labels"] if x.lower() in label_ids]),
+                     json.dumps(n["images"]), -n["created"], n["created"], n["updated"]))
+                imported += 1
+            for aname in staged:
+                conn.execute("INSERT INTO uploads(name,user_id,created_at) VALUES (?,?,?)", (aname, uid, now))
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+        # 첨부 파일을 제자리로 이동
+        for aname in staged:
+            os.replace(os.path.join(stage, aname), os.path.join(UPLOAD_DIR, aname))
+        return {"imported": {"notes": imported, "labels": new_labels, "images": len(staged)},
+                "skipped": skipped}
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+@app.post("/api/admin/import/takeout")
+@admin_required
+def admin_import_takeout():
+    files = [f for f in request.files.getlist("files") if f and f.filename]
+    if not files:
+        one = request.files.get("file")
+        if one and one.filename:
+            files = [one]
+    if not files:
+        return jsonify({"error": "테이크아웃 zip 파일을 선택하세요"}), 400
+    if len(files) > TAKEOUT_MAX_ZIPS:
+        return jsonify({"error": f"분할 파일은 한 번에 {TAKEOUT_MAX_ZIPS}개까지 올릴 수 있습니다"}), 400
+    tmpdir = tempfile.mkdtemp(prefix="keep-takeout-upload-")
+    try:
+        paths = []
+        for i, f in enumerate(files):
+            p = os.path.join(tmpdir, f"part-{i}.zip")
+            f.save(p)
+            paths.append(p)
+        try:
+            result = _import_takeout(paths)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        except zipfile.BadZipFile:
+            return jsonify({"error": "zip 형식의 파일이 아닙니다"}), 400
+        except Exception:  # noqa: BLE001
+            app.logger.exception("takeout import failed")
+            return jsonify({"error": "가져오기 중 오류가 발생했습니다"}), 500
+        return jsonify({"ok": True, **result})
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 # ============================================================ 내보내기
 @app.get("/api/export")
 @login_required
@@ -1207,6 +1777,9 @@ def index():
 def healthz():
     return "ok"
 
+
+if os.environ.get("KEEP_NO_SCHEDULER") != "1" and AUTO_BACKUP_HOURS > 0 and AUTO_BACKUP_KEEP > 0:
+    threading.Thread(target=auto_backup_loop, daemon=True).start()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))

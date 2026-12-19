@@ -1324,6 +1324,81 @@ function openSettings() {
             try { await api('/api/users', 'POST', { username: nu.value, password: npw.value, is_admin: nadm.checked }); nu.value = npw.value = ''; umsg.textContent = ''; drawUsers(); }
             catch (e) { umsg.textContent = e.message; }
           } })), umsg);
+        /* 백업 · 복원 */
+        root.append(h('h4', { text: '백업 · 복원' }));
+        root.append(h('div', { class: 'dlg-text small', text: '모든 사용자·메모(잠긴 문서 포함)·라벨·버전 기록·업로드 이미지를 함께 저장하는 전체 백업입니다. 복원하면 현재 데이터가 백업 시점으로 완전히 대체되며, 복원 직전 상태는 안전 백업으로 자동 보관됩니다. 자동 백업은 24시간마다 만들어지고 최근 7개가 보관됩니다.' }));
+        const bkMsg = h('div', { class: 'dlg-err' });
+        const bkList = h('div', { class: 'users' });
+        const bkSay = (msg, bad) => { bkMsg.style.color = bad ? '' : 'inherit'; bkMsg.textContent = msg || ''; };
+        const sizeTxt = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(b / 1024)) + 'KB');
+        const confirmRestore = (desc) => dialog({
+          title: '복원할까요? 되돌릴 수 없습니다', wide: true,
+          body: h('p', { class: 'dlg-text', text: `${desc} 현재 모든 데이터(사용자·메모·라벨·이미지)가 대체됩니다. 복원 직전 상태는 자동으로 안전 백업에 남지만, 신중하게 진행하세요.` }),
+          fields: [{ name: 'confirm', placeholder: '계속하려면 "복원"이라고 입력' }],
+          ok: '복원',
+          submit: (v) => { if (v.confirm.trim() !== '복원') throw new Error('확인 문구가 일치하지 않습니다'); return true; },
+        });
+        const afterRestore = () => { toast('복원 완료. 화면을 새로 고칩니다'); setTimeout(() => location.reload(), 900); };
+        const drawBackups = async () => {
+          try {
+            const list = await api('/api/admin/backups');
+            bkList.innerHTML = '';
+            if (!list.length) bkList.append(h('div', { class: 'dlg-text small', text: '서버에 보관된 백업이 아직 없습니다.' }));
+            list.forEach((b) => {
+              bkList.append(h('div', { class: 'urow' },
+                h('span', { class: 'uname', text: b.kind === 'auto' ? '자동 백업' : b.kind === 'safety' ? '복원 전 안전 백업' : '백업' }),
+                h('span', { class: 'ucount', text: `${fmt(b.mtime)} · ${sizeTxt(b.size)}` }),
+                h('button', { type: 'button', class: 'text-btn danger', text: '복원', onclick: async () => {
+                  if (!(await confirmRestore(`${fmt(b.mtime)} 서버 백업으로 복원하면`))) return;
+                  try { await api('/api/admin/restore/local', 'POST', { name: b.name }); afterRestore(); }
+                  catch (e) { bkSay(e.message, true); drawBackups(); }
+                } })));
+            });
+          } catch (e) { bkSay(e.message, true); }
+        };
+        const bkFile = h('input', { type: 'file', accept: '.zip', style: 'display:none' });
+        bkFile.addEventListener('change', async () => {
+          const f = bkFile.files && bkFile.files[0];
+          bkFile.value = '';
+          if (!f) return;
+          if (!(await confirmRestore(`업로드한 파일 "${f.name}" (${sizeTxt(f.size)})으로 복원하면`))) return;
+          const fd = new FormData();
+          fd.append('file', f);
+          try { await api('/api/admin/restore', 'POST', fd); afterRestore(); }
+          catch (e) { bkSay(e.message, true); }
+        });
+        root.append(h('div', { class: 'row' },
+          h('button', { type: 'button', class: 'text-btn', text: '전체 백업 내려받기', onclick: () => { location.href = '/api/admin/backup'; } }),
+          h('button', { type: 'button', class: 'text-btn', text: '백업 파일로 복원', onclick: () => bkFile.click() }),
+          h('button', { type: 'button', class: 'text-btn', text: '목록 새로 고침', onclick: drawBackups }), bkFile),
+          bkMsg, bkList);
+        drawBackups();
+        /* 구글 테이크아웃 가져오기 */
+        root.append(h('h4', { text: '구글 테이크아웃 가져오기' }));
+        root.append(h('div', { class: 'dlg-text small', text: 'takeout.google.com 에서 Keep만 골라 내려받은 zip 을 업로드하면 메모·체크리스트·라벨·이미지가 이 계정에 추가됩니다. 기존 데이터는 그대로 유지되고, 같은 내용이 이미 있으면 중복은 자동으로 건너뜁니다. 분할 파일(-001.zip 등)은 여러 개를 한 번에 선택하세요.' }));
+        const tkMsg = h('div', { class: 'dlg-err' });
+        const tkSay = (msg, bad) => { tkMsg.style.color = bad ? '' : 'inherit'; tkMsg.textContent = msg || ''; };
+        const tkFile = h('input', { type: 'file', accept: '.zip', multiple: true, style: 'display:none' });
+        const tkBtn = h('button', { type: 'button', class: 'text-btn', text: '테이크아웃 zip 가져오기', disabled: true });
+        tkFile.addEventListener('change', () => { tkBtn.disabled = !(tkFile.files && tkFile.files.length); });
+        tkBtn.addEventListener('click', async () => {
+          const files = Array.from(tkFile.files || []);
+          if (!files.length) return;
+          tkBtn.disabled = true;
+          tkSay('가져오는 중...');
+          const fd = new FormData();
+          files.forEach((f) => fd.append('files', f));
+          try {
+            const r = await api('/api/admin/import/takeout', 'POST', fd);
+            const i = r.imported || {}, s = r.skipped || {};
+            tkSay(`가져오기 완료 — 메모 ${i.notes || 0}개 · 라벨 ${i.labels || 0}개 · 이미지 ${i.images || 0}개` +
+              ((s.notes || s.duplicates || s.attachments) ? ` (건너뜀: 메모 ${s.notes || 0} · 중복 ${s.duplicates || 0} · 첨부 ${s.attachments || 0})` : ''), false);
+            toast('테이크아웃 가져오기 완료');
+            tkFile.value = ''; tkBtn.disabled = true;
+            loadLabels && loadLabels(); loadNotes();
+          } catch (e) { tkSay(e.message, true); tkBtn.disabled = false; }
+        });
+        root.append(h('div', { class: 'row' }, tkBtn, tkFile), tkMsg);
       }
       return root;
     },
