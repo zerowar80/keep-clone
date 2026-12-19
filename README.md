@@ -107,6 +107,12 @@ bash deploy/install-lxc.sh                  # 첫 접속 화면에서 관리자 
 - 이미지 외 형식(PDF 등)의 첨부와 파일 누락 첨부는 건너뛰고 메모 본문은 그대로 가져옵니다. 리마인더는 구글 Tasks 별도 내보내기라 포함되지 않습니다.
 - 업로드 크기는 `KEEP_RESTORE_MAX_MB`(기본 512MB) 제한을 따릅니다.
 
+## 데스크톱 클라이언트 (KeepSync)
+
+서버와 동기화하는 Windows 데스크톱 클라이언트가 `keep-sync/`에 있습니다.
+.NET 10 WinForms + WebView2로 만들어지며 메모 보기/편집, 오프라인 편집 후 자동 전송, 자동 동기화(기본 60초)를 지원합니다.
+빌드와 배포 방법은 `keep-sync/README.md`를 참고하세요. 동기화 엔진의 종단간 테스트 하네스는 `keep-sync-engine-test/`에 있습니다.
+
 ## 알아둘 점 · 제한 사항
 
 - **항상 위(Always on top)**: 웹 브라우저는 일반 창을 항상 위에 둘 수 없어서 Chromium의 *Document Picture-in-Picture* 기능을 사용합니다. **Chrome/Edge 116 이상**에서 **HTTPS 또는 localhost**로 접속했을 때만 동작합니다(localhost + Chrome 헤드리스 환경에서 창 생성과 편집기 표시까지 확인했습니다). 내부망 `http://192.168.x.x`로 쓰는 경우 `chrome://flags/#unsafely-treat-insecure-origin-as-secure`에 그 주소를 추가하고 브라우저를 재시작하세요. Firefox/Safari는 미지원이므로 "팝업 창" + OS의 항상 위 기능(Windows PowerToys: Win+Ctrl+T)을 쓰세요.
@@ -131,6 +137,8 @@ app/static/           index.html, style.css, app.js
 app/static/vendor/    CKEditor 5, Sortable.js (오프라인 내장)
 Dockerfile, docker-compose.yml
 deploy/               systemd 서비스, LXC 설치 스크립트, Proxmox 원터치 설치 스크립트
+keep-sync/            Windows 데스크톱 동기화 클라이언트 (KeepSync)
+keep-sync-engine-test/ 동기화 엔진 종단간 테스트 하네스
 ```
 
 ## 로컬에서 시험해 보기

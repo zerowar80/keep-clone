@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>EngineTest</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\keep-sync\AppConfig.cs" Link="AppConfig.cs" />
+    <Compile Include="..\keep-sync\ApiService.cs" Link="ApiService.cs" />
+    <Compile Include="..\keep-sync\DebugLog.cs" Link="DebugLog.cs" />
+    <Compile Include="..\keep-sync\LocalStore.cs" Link="LocalStore.cs" />
+    <Compile Include="..\keep-sync\SyncEngine.cs" Link="SyncEngine.cs" />
+  </ItemGroup>
+
+</Project>

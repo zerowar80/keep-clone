@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KeepSync</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand">
+      <span class="brand-logo">K</span>
+      <span class="brand-name">KeepSync</span>
+    </div>
+    <nav id="views">
+      <button class="view-btn active" data-view="notes">메모</button>
+      <button class="view-btn" data-view="reminders">리마인더</button>
+      <button class="view-btn" data-view="archive">보관됨</button>
+      <button class="view-btn" data-view="trash">휴지통</button>
+    </nav>
+    <div class="label-head">
+      <span>라벨</span>
+      <button id="labelAddBtn" title="라벨 추가">+</button>
+    </div>
+    <div id="labels"></div>
+    <div id="sidebarFoot">
+      <div id="serverLine"></div>
+      <div id="pendingLine"></div>
+    </div>
+  </aside>
+
+  <main id="main">
+    <header id="topbar">
+      <div id="noteStarter" contenteditable="true" data-ph="메모 입력…"></div>
+      <div id="topTools">
+        <input id="searchBox" type="search" placeholder="메모 검색">
+        <button id="syncBtn" title="지금 동기화">동기화</button>
+      </div>
+    </header>
+    <div id="grid"></div>
+    <div id="emptyHint" hidden>표시할 메모가 없습니다.</div>
+  </main>
+</div>
+
+<div id="editorMask" hidden>
+  <div id="editor">
+    <div id="edTop">
+      <input id="edTitle" placeholder="제목">
+      <span id="edLock" hidden>잠김</span>
+    </div>
+    <div id="edBody" contenteditable="true"></div>
+    <div id="edList" hidden></div>
+    <div id="edTools">
+      <div id="edColors"></div>
+      <div id="edButtons">
+        <button data-act="bold" title="굵게"><b>굵게</b></button>
+        <button data-act="italic" title="기울임"><i>기울임</i></button>
+        <button data-act="strike" title="취소선">취소선</button>
+        <button data-act="checklist" title="체크리스트 추가">체크리스트</button>
+        <button data-act="pin" id="edPinBtn" title="고정">고정</button>
+        <button data-act="label" id="edLabelBtn" title="라벨">라벨</button>
+        <button data-act="archive" id="edArchiveBtn" title="보관">보관</button>
+        <button data-act="trash" id="edTrashBtn" title="삭제">삭제</button>
+        <button id="edRestoreBtn" hidden title="복구">복구</button>
+        <button id="edPermaBtn" hidden title="영구 삭제">영구 삭제</button>
+      </div>
+    </div>
+    <div id="edLabelPicker" hidden></div>
+  </div>
+</div>
+
+<div id="toast" hidden></div>
+<div id="statusbar"><span id="statusText">준비 중…</span></div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,403 @@
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace KeepSync;
+
+/// <summary>내장 아이콘 (exe 리소스에서 로드, 실패하면 시스템 기본).</summary>
+internal static class AppIcon
+{
+    private static Icon? _ico;
+    public static Icon Ico => _ico ??= LoadIcon();
+
+    private static Icon LoadIcon()
+    {
+        try
+        {
+            using var stream = typeof(AppIcon).Assembly.GetManifestResourceStream("KeepSync.icon.ico");
+            if (stream != null) return new Icon(stream);
+        }
+        catch { }
+        return SystemIcons.Application;
+    }
+}
+
+/// <summary>메인 창: WebView2 UI + 트레이 아이콘 + 동기화 엔진 연결.</summary>
+public class MainForm : Form
+{
+    private readonly AppConfig _config;
+    private readonly ApiService _api;
+    private readonly LocalStore _store;
+    private readonly SyncEngine _engine;
+    private readonly WebView2 _web;
+    private readonly NotifyIcon _tray;
+    private readonly System.Windows.Forms.Timer _pullTimer;
+    private bool _allowClose;
+
+    public MainForm(AppConfig config, ApiService api, LocalStore store, SyncEngine engine)
+    {
+        _config = config;
+        _api = api;
+        _store = store;
+        _engine = engine;
+
+        Text = "KeepSync";
+        Icon = AppIcon.Ico;
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(1000, 700);
+        MinimumSize = new Size(420, 320);
+
+        _web = new WebView2 { Dock = DockStyle.Fill };
+        Controls.Add(_web);
+
+        _engine.StatusLine += s => PostToJs("status", new { text = s });
+        _engine.DataChanged += () => { BeginInvoke(PushState); };
+        _engine.AuthExpired += () => BeginInvoke(Relogin);
+
+        _tray = new NotifyIcon
+        {
+            Icon = AppIcon.Ico,
+            Text = "KeepSync",
+            Visible = true,
+            ContextMenuStrip = BuildTrayMenu(),
+        };
+        _tray.DoubleClick += (_, _) => RestoreFromTray();
+
+        // 주기적으로 백그라운드 동기화 (엔진 루프와 별개로 UI 폴백)
+        _pullTimer = new System.Windows.Forms.Timer { Interval = Math.Max(10, config.SyncSeconds) * 1000 };
+        _pullTimer.Tick += async (_, _) => { try { await _engine.SyncOnceAsync(); } catch { } };
+
+        FormClosing += OnFormClosing;
+        Load += async (_, _) => await InitWebAsync();
+    }
+
+    private ContextMenuStrip BuildTrayMenu()
+    {
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("KeepSync 열기", null, (_, _) => RestoreFromTray());
+        menu.Items.Add("지금 동기화", null, async (_, _) => { try { await _engine.SyncOnceAsync(); } catch { } });
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("로그아웃", null, (_, _) => Logout());
+        menu.Items.Add("종료", null, (_, _) => { _allowClose = true; Close(); });
+        return menu;
+    }
+
+    private async Task InitWebAsync()
+    {
+        DebugLog.Info("InitWebAsync 시작");
+        try
+        {
+            Directory.CreateDirectory(AppPaths.WebView2Dir);
+            ExtractWebRoot();
+            var env = await CoreWebView2Environment.CreateAsync(null, AppPaths.WebView2Dir);
+            await _web.EnsureCoreWebView2Async(env);
+            _web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            _web.CoreWebView2.Settings.IsStatusBarEnabled = false;
+            _web.CoreWebView2.Settings.AreDevToolsEnabled = false;
+            _web.CoreWebView2.WebMessageReceived += OnWebMessage;
+            _web.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                "keepsync.local", AppPaths.WwwRoot,
+                CoreWebView2HostResourceAccessKind.DenyCors);
+            _web.Source = new Uri("https://keepsync.local/index.html");
+            DebugLog.Info("InitWebAsync: WebView2 준비 완료");
+        }
+        catch (Exception ex)
+        {
+            DebugLog.Error("InitWebAsync WebView2 실패", ex);
+            MessageBox.Show(
+                "화면을 불러오지 못했습니다. Microsoft Edge WebView2 런타임이 필요할 수 있습니다.\n\n" +
+                "브라우저에서 다음 주소로 접속하세요: " + _config.ServerUrl + "\n\n" + ex.Message,
+                "KeepSync", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            _allowClose = true;
+            Close();
+            return;
+        }
+
+        try
+        {
+            DebugLog.Info("InitWebAsync: EnsureCacheForUser 시작");
+            Program.EnsureCacheForUser(_api, _config, _store);
+            DebugLog.Info("InitWebAsync: 엔진 시작");
+            _engine.Start(_config.SyncSeconds);
+            _pullTimer.Start();
+            PushState();
+            DebugLog.Info("InitWebAsync: 최초 SyncOnce 시작");
+            await _engine.SyncOnceAsync();
+            DebugLog.Info("InitWebAsync: 최초 SyncOnce 끝");
+        }
+        catch (Exception ex)
+        {
+            DebugLog.Error("InitWebAsync 후속 단계 예외", ex);
+        }
+    }
+
+    /// <summary>임베드된 wwwroot 를 앱 데이터 폴더에 풀어 가상 호스트로 서빙한다.</summary>
+    private static void ExtractWebRoot()
+    {
+        Directory.CreateDirectory(AppPaths.WwwRoot);
+        var asm = typeof(MainForm).Assembly;
+        foreach (var name in asm.GetManifestResourceNames()
+                     .Where(n => n.StartsWith("KeepSync.wwwroot@", StringComparison.Ordinal)))
+        {
+            var rel = name["KeepSync.wwwroot@".Length..]
+                .Replace('\\', Path.DirectorySeparatorChar)
+                .Replace('/', Path.DirectorySeparatorChar);
+            var target = Path.Combine(AppPaths.WwwRoot, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            using var src = asm.GetManifestResourceStream(name)!;
+            using var dst = File.Create(target);
+            src.CopyTo(dst);
+        }
+    }
+
+    // ------------------------------------------------------------ JS 브리지
+    private void PostToJs(string type, object payload)
+    {
+        // 동기화 엔진 이벤트는 UI 스레드가 아닌 스레드에서 발생할 수 있다.
+        // CoreWebView2 접근은 UI 스레드에서만 가능하므로 항상 마샬링한다.
+        if (IsDisposed) return;
+        try
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(() => PostToJs(type, payload));
+                return;
+            }
+        }
+        catch { return; } // 핸들 미생성 등: 이번 메시지는 버린다.
+
+        if (_web.CoreWebView2 == null) return;
+        try
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(
+                new { type, data = payload }, JsonOpts.ForJs);
+            _web.CoreWebView2.PostWebMessageAsJson(json);
+        }
+        catch { }
+    }
+
+    private void PushState()
+    {
+        var notes = _store.AllNotes();
+        var labels = _store.AllLabels();
+        PostToJs("state", new
+        {
+            notes = notes.Select(LocalStore.NoteToJson).ToList(),
+            labels = labels.Select(l => new { id = l.Id, name = l.Name }).ToList(),
+            server = _api.ServerUrl,
+            pending = _store.CountPending(),
+        });
+    }
+
+    private async void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
+            var root = doc.RootElement;
+            var cmd = root.TryGetProperty("cmd", out var c) ? c.GetString() : "";
+            switch (cmd)
+            {
+                case "ready":
+                    PushState();
+                    break;
+                case "create":
+                    await HandleCreateAsync(root);
+                    break;
+                case "update":
+                    await HandleUpdateAsync(root);
+                    break;
+                case "trash":
+                    var tid = root.GetProperty("id").GetString() ?? "";
+                    if (_store.TrashLocal(tid)) await _engine.SyncOnceAsync();
+                    PushState();
+                    break;
+                case "restore":
+                    var rid = root.GetProperty("id").GetString() ?? "";
+                    if (_store.RestoreLocal(rid)) await _engine.SyncOnceAsync();
+                    PushState();
+                    break;
+                case "permaDelete":
+                    var pid = root.GetProperty("id").GetString() ?? "";
+                    if (_store.PermaDeleteLocal(pid)) await _engine.SyncOnceAsync();
+                    PushState();
+                    break;
+                case "emptyTrash":
+                    await EmptyTrashAsync();
+                    break;
+                case "labelCreate":
+                    await LabelCreateAsync(root);
+                    break;
+                case "labelDelete":
+                    await LabelDeleteAsync(root);
+                    break;
+                case "syncNow":
+                    await _engine.SyncOnceAsync();
+                    PushState();
+                    break;
+                case "getImage":
+                    await HandleGetImageAsync(root);
+                    break;
+                case "logout":
+                    Logout();
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            PostToJs("toast", new { text = "요청 처리 실패: " + ex.Message });
+        }
+    }
+
+    private async Task HandleCreateAsync(System.Text.Json.JsonElement root)
+    {
+        var title = root.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "";
+        var content = root.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "";
+        var type = root.TryGetProperty("type", out var ty) ? ty.GetString() ?? "text" : "text";
+        var items = root.TryGetProperty("items", out var it) ? it.GetRawText() : "[]";
+        var color = root.TryGetProperty("color", out var co) ? co.GetString() ?? "default" : "default";
+        var labels = root.TryGetProperty("labels", out var la) ? la.GetRawText() : "[]";
+        _store.CreateLocal(title, content, type, items, color, labels, Guid.NewGuid().ToString("N"));
+        await _engine.SyncOnceAsync();
+        PushState();
+    }
+
+    private async Task HandleUpdateAsync(System.Text.Json.JsonElement root)
+    {
+        var id = root.GetProperty("id").GetString() ?? "";
+        var title = root.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "";
+        var content = root.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "";
+        var type = root.TryGetProperty("type", out var ty) ? ty.GetString() ?? "text" : "text";
+        var items = root.TryGetProperty("items", out var it) ? it.GetRawText() : "[]";
+        var color = root.TryGetProperty("color", out var co) ? co.GetString() ?? "default" : "default";
+        var labels = root.TryGetProperty("labels", out var la) ? la.GetRawText() : "[]";
+        var pinned = root.TryGetProperty("pinned", out var p) && p.GetBoolean() ? 1 : 0;
+        var archived = root.TryGetProperty("archived", out var a) && a.GetBoolean() ? 1 : 0;
+        var session = root.TryGetProperty("session", out var s) ? s.GetString() ?? "" : "";
+        if (_store.ModifyLocal(id, title, content, type, items, color, labels, pinned, archived, session))
+        {
+            await _engine.SyncOnceAsync();
+            PushState();
+        }
+        else
+        {
+            PostToJs("toast", new { text = "이 메모는 현재 편집할 수 없습니다." });
+            PushState();
+        }
+    }
+
+    private async Task EmptyTrashAsync()
+    {
+        var r = await _api.EmptyTrashAsync();
+        if (r.Ok)
+        {
+            foreach (var n in _store.AllNotes().Where(n => n.Trashed != 0 && !n.IsLocal))
+            {
+                _store.DeleteRow(n.Id);
+                _store.AddTombstone(n.Id);
+            }
+            PushState();
+        }
+        else PostToJs("toast", new { text = "휴지통 비우기 실패: " + r.Error });
+    }
+
+    private async Task LabelCreateAsync(System.Text.Json.JsonElement root)
+    {
+        var name = root.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+        if (name.Length == 0) return;
+        var r = await _api.CreateLabelAsync(name);
+        if (r.Ok) await _engine.SyncOnceAsync();
+        else PostToJs("toast", new { text = "라벨 생성 실패: " + r.Error });
+        PushState();
+    }
+
+    private async Task LabelDeleteAsync(System.Text.Json.JsonElement root)
+    {
+        var id = root.GetProperty("id").GetString() ?? "";
+        var r = await _api.DeleteLabelAsync(id);
+        if (r.Ok) await _engine.SyncOnceAsync();
+        else PostToJs("toast", new { text = "라벨 삭제 실패: " + r.Error });
+        PushState();
+    }
+
+    /// <summary>서버 이미지를 쿠키 인증용 HttpClient 로 가져와 data URL 로 전달한다.</summary>
+    private async Task HandleGetImageAsync(System.Text.Json.JsonElement root)
+    {
+        var src = root.TryGetProperty("src", out var s) ? s.GetString() ?? "" : "";
+        if (!src.StartsWith("/uploads/", StringComparison.Ordinal)) return;
+        try
+        {
+            var full = _config.ServerUrl.TrimEnd('/') + src;
+            using var http = new HttpClient(new HttpClientHandler
+            {
+                // 사설망 주소는 시스템 프록시를 우회한다.
+                UseProxy = !ApiService.IsPrivateHost(new Uri(full).Host),
+            })
+            { Timeout = TimeSpan.FromSeconds(20) };
+            if (_config.Cookies.Count > 0)
+                http.DefaultRequestHeaders.TryAddWithoutValidation("Cookie",
+                    string.Join("; ", _config.Cookies.Select(c => $"{c.Name}={c.Value}")));
+            var bytes = await http.GetByteArrayAsync(full);
+            var ext = Path.GetExtension(src).TrimStart('.').ToLowerInvariant();
+            var mime = ext switch { "png" => "image/png", "gif" => "image/gif", "webp" => "image/webp",
+                _ => "image/jpeg" };
+            PostToJs("image", new
+            {
+                src,
+                dataUrl = $"data:{mime};base64,{Convert.ToBase64String(bytes)}",
+            });
+        }
+        catch
+        {
+            PostToJs("image", new { src, dataUrl = "" });
+        }
+    }
+
+    // ------------------------------------------------------------ 트레이 동작
+    private void OnFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (_allowClose)
+        {
+            _tray.Visible = false;
+            _pullTimer.Stop();
+            _engine.Stop();
+            return;
+        }
+        e.Cancel = true;
+        HideToTray();
+    }
+
+    private void HideToTray()
+    {
+        ShowInTaskbar = false;
+        Hide();
+        _tray.ShowBalloonTip(1500, "KeepSync", "트레이에서 계속 실행 중입니다.",
+            ToolTipIcon.Info);
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        ShowInTaskbar = true;
+        WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    private void Logout()
+    {
+        try { _api.LogoutAsync().GetAwaiter().GetResult(); } catch { }
+        _config.Cookies = [];
+        _config.Save();
+        _store.WipeUserData();
+        _allowClose = true;
+        Close();
+        // 다시 로그인 화면으로
+        Application.Restart();
+    }
+
+    private void Relogin()
+    {
+        _allowClose = true;
+        Close();
+        Application.Restart();
+    }
+}
