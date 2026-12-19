@@ -1379,11 +1379,16 @@ function openSettings() {
         const tkMsg = h('div', { class: 'dlg-err' });
         const tkSay = (msg, bad) => { tkMsg.style.color = bad ? '' : 'inherit'; tkMsg.textContent = msg || ''; };
         const tkFile = h('input', { type: 'file', accept: '.zip', multiple: true, style: 'display:none' });
-        const tkBtn = h('button', { type: 'button', class: 'text-btn', text: '테이크아웃 zip 가져오기', disabled: true });
-        tkFile.addEventListener('change', () => { tkBtn.disabled = !(tkFile.files && tkFile.files.length); });
+        const tkBtn = h('button', { type: 'button', class: 'text-btn', text: '테이크아웃 zip 가져오기' });
+        const tkReset = () => { tkFile.value = ''; tkBtn.textContent = '테이크아웃 zip 가져오기'; tkBtn.disabled = false; };
+        tkFile.addEventListener('change', () => {
+          const n = tkFile.files ? tkFile.files.length : 0;
+          tkBtn.textContent = n ? `가져오기 (zip ${n}개 선택됨)` : '테이크아웃 zip 가져오기';
+          tkSay(n ? Array.from(tkFile.files).map((f) => f.name).join(', ') : '');
+        });
         tkBtn.addEventListener('click', async () => {
           const files = Array.from(tkFile.files || []);
-          if (!files.length) return;
+          if (!files.length) { tkFile.click(); return; }
           tkBtn.disabled = true;
           tkSay('가져오는 중...');
           const fd = new FormData();
@@ -1394,7 +1399,7 @@ function openSettings() {
             tkSay(`가져오기 완료 — 메모 ${i.notes || 0}개 · 라벨 ${i.labels || 0}개 · 이미지 ${i.images || 0}개` +
               ((s.notes || s.duplicates || s.attachments) ? ` (건너뜀: 메모 ${s.notes || 0} · 중복 ${s.duplicates || 0} · 첨부 ${s.attachments || 0})` : ''), false);
             toast('테이크아웃 가져오기 완료');
-            tkFile.value = ''; tkBtn.disabled = true;
+            tkReset();
             loadLabels && loadLabels(); loadNotes();
           } catch (e) { tkSay(e.message, true); tkBtn.disabled = false; }
         });
