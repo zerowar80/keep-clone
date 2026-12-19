@@ -98,5 +98,20 @@ await api.DeleteNoteAsync(tmpId);
 await engine.SyncOnceAsync();
 Check(tmpId.Length > 0 && store.GetNote(tmpId) == null, "server delete pulled");
 
+// 11) 미인증 세션 회귀 방지: 서버는 미로그인이어도 /api/auth 에 200 을 준다.
+//     상태 코드만 보면 '로그인됨'으로 오인해 동기화가 조용히 중단된다.
+using var api2 = new ApiService();
+api2.Configure(baseUrl);
+var probe2 = await api2.ProbeAuthAsync();
+Check(probe2.Ok && !ApiService.IsAuthed(probe2), "unauthenticated probe: 200 이지만 authed=false 로 판정");
+Check(ApiService.IsAuthed(await api.ProbeAuthAsync()), "authenticated probe: authed=true 판정");
+using var engine2 = new SyncEngine(api2, new LocalStore(Path.Combine(dataDir, "test2.db")));
+bool authExpiredFired = false;
+engine2.AuthExpired += () => authExpiredFired = true;
+bool syncThrew = false;
+try { await engine2.SyncOnceAsync(); } catch { syncThrew = true; }
+Check(!syncThrew, "unauthenticated sync: 예외 없이 종료");
+Check(authExpiredFired, "unauthenticated sync: AuthExpired 이벤트 발생");
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"FAILURES: {failures}");
 return failures == 0 ? 0 : 1;

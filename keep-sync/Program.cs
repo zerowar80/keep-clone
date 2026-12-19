@@ -44,10 +44,10 @@ internal static class Program
     /// <summary>저장된 쿠키/비밀번호로 자동 로그인. 실패하면 로그인 창을 띄운다.</summary>
     private static bool TryRestoreSession(ApiService api, AppConfig config, LocalStore store)
     {
-        // 1) 저장된 세션 쿠키 확인
+        // 1) 저장된 세션 쿠키 확인 (서버는 미로그인이어도 200 을 주므로 authed 필드로 판정한다)
         var probe = api.ProbeAuthAsync().GetAwaiter().GetResult();
-        DebugLog.Info($"TryRestoreSession 프롭: ok={probe.Ok} status={probe.Status} err={probe.Error ?? "-"}");
-        if (probe.Ok) return true;
+        DebugLog.Info($"TryRestoreSession 프롭: ok={probe.Ok} authed={ApiService.IsAuthed(probe)} status={probe.Status} err={probe.Error ?? "-"}");
+        if (ApiService.IsAuthed(probe)) return true;
 
         // 2) 기억된 비밀번호로 재로그인
         if (config.RememberPassword && config.Username.Length > 0 &&
@@ -67,6 +67,12 @@ internal static class Program
         // 3) 수동 로그인 창
         using var dlg = new LoginForm(config);
         if (dlg.ShowDialog() != DialogResult.OK) return false;
+        if (!SwitchServerIfChanged(api, dlg.ServerUrl))
+        {
+            MessageBox.Show("서버 주소가 올바르지 않습니다.", "KeepSync",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
         var result = api.LoginAsync(dlg.Username, dlg.Password).GetAwaiter().GetResult();
         if (!result.Ok)
         {
@@ -74,17 +80,31 @@ internal static class Program
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
-        config.ServerUrl = dlg.ServerUrl;
+        ApplyLoginResult(api, config, dlg);
+        return true;
+    }
+
+    /// <summary>로그인 창에서 입력한 서버 주소가 현재 클라이언트와 다르면 새 서버로 전환한다.</summary>
+    public static bool SwitchServerIfChanged(ApiService api, string serverUrl)
+    {
+        if (string.Equals(serverUrl.TrimEnd('/'), api.ServerUrl.TrimEnd('/'),
+                StringComparison.OrdinalIgnoreCase))
+            return true;
+        try { api.Configure(serverUrl, null); return true; }
+        catch { return false; }
+    }
+
+    /// <summary>로그인 창 결과를 설정에 반영하고 세션 쿠키를 저장한다.</summary>
+    public static void ApplyLoginResult(ApiService api, AppConfig config, LoginForm dlg)
+    {
+        config.ServerUrl = api.ServerUrl;
         config.Username = dlg.Remember ? dlg.Username : "";
         config.RememberPassword = dlg.Remember;
-        if (dlg.Remember)
-            config.EncryptedPassword = Convert.ToBase64String(
-                ProtectedData.Protect(Encoding.UTF8.GetBytes(dlg.Password), null,
-                    DataProtectionScope.CurrentUser));
-        else
-            config.EncryptedPassword = "";
+        config.EncryptedPassword = dlg.Remember
+            ? Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(dlg.Password),
+                null, DataProtectionScope.CurrentUser))
+            : "";
         SaveSession(api, config);
-        return true;
     }
 
     public static void SaveSession(ApiService api, AppConfig config)
@@ -97,8 +117,14 @@ internal static class Program
     public static void EnsureCacheForUser(ApiService api, AppConfig config, LocalStore store)
     {
         var r = api.ProbeAuthAsync().GetAwaiter().GetResult();
-        DebugLog.Info($"EnsureCacheForUser 프롭: ok={r.Ok} status={r.Status}");
+        DebugLog.Info($"EnsureCacheForUser 프롭: ok={r.Ok} authed={ApiService.IsAuthed(r)} status={r.Status}");
         if (!r.Ok) return;
+        if (!ApiService.IsAuthed(r))
+        {
+            // 인증 전 상태: 메타를 덮어쓰지 않고 엔진의 재로그인 흐름에 맡긴다.
+            DebugLog.Info("EnsureCacheForUser: 인증 안 됨 → 건너뜀");
+            return;
+        }
         // 서버는 user 객체 안에 id(숫자)를 넣는다.
         var idNode = r.Data?["user"]?["id"];
         var uid = idNode == null ? "" : idNode.ToString();

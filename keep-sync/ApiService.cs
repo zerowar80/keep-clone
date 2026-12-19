@@ -164,6 +164,13 @@ public class ApiService : IDisposable
     }
 
     // ------------------------------------------------------------ 인증
+    /// <summary>/api/auth 응답으로 실제 로그인 여부를 판정한다.
+    /// 서버는 세션 쿠키가 없어도 HTTP 200 과 {"authed":false} 를 반환하므로
+    /// 상태 코드만으로는 로그인 여부를 알 수 없다.</summary>
+    public static bool IsAuthed(ApiResult r) =>
+        r.Ok && r.Data is JsonObject o &&
+        o["authed"] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
+
     public Task<ApiResult> ProbeAuthAsync() => SendAsync(HttpMethod.Get, "/api/auth");
 
     public async Task<ApiResult> LoginAsync(string username, string password)

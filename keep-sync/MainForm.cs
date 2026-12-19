@@ -51,7 +51,7 @@ public class MainForm : Form
 
         _engine.StatusLine += s => PostToJs("status", new { text = s });
         _engine.DataChanged += () => { BeginInvoke(PushState); };
-        _engine.AuthExpired += () => BeginInvoke(Relogin);
+        _engine.AuthExpired += () => { try { BeginInvoke(Relogin); } catch { } };
 
         _tray = new NotifyIcon
         {
@@ -64,7 +64,11 @@ public class MainForm : Form
 
         // 주기적으로 백그라운드 동기화 (엔진 루프와 별개로 UI 폴백)
         _pullTimer = new System.Windows.Forms.Timer { Interval = Math.Max(10, config.SyncSeconds) * 1000 };
-        _pullTimer.Tick += async (_, _) => { try { await _engine.SyncOnceAsync(); } catch { } };
+        _pullTimer.Tick += async (_, _) =>
+        {
+            try { await _engine.SyncOnceAsync(); }
+            catch (Exception ex) { DebugLog.Error("폴백 동기화 예외", ex); }
+        };
 
         FormClosing += OnFormClosing;
         Load += async (_, _) => await InitWebAsync();
@@ -394,10 +398,67 @@ public class MainForm : Form
         Application.Restart();
     }
 
+    private bool _reloginPending;
+
     private void Relogin()
     {
-        _allowClose = true;
-        Close();
-        Application.Restart();
+        if (_reloginPending || IsDisposed) return;
+        _reloginPending = true;
+        _ = ReloginAsync();
+    }
+
+    /// <summary>세션 만료 시 앱을 재시작하지 않고 이 앱 안에서 로그인 창을 다시 띄운다.</summary>
+    private async Task ReloginAsync()
+    {
+        DebugLog.Info("Relogin: 세션 만료 → 로그인 창 표시");
+        _engine.Stop();
+        _pullTimer.Stop();
+        bool resume = false;
+        try
+        {
+            using var dlg = new LoginForm(_config);
+            if (dlg.ShowDialog(this) == DialogResult.OK)
+            {
+                if (!Program.SwitchServerIfChanged(_api, dlg.ServerUrl))
+                {
+                    MessageBox.Show("서버 주소가 올바르지 않습니다.", "KeepSync",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                else
+                {
+                    var r = await _api.LoginAsync(dlg.Username, dlg.Password);
+                    if (r.Ok)
+                    {
+                        Program.ApplyLoginResult(_api, _config, dlg);
+                        Program.EnsureCacheForUser(_api, _config, _store);
+                        resume = true;
+                    }
+                    else
+                        MessageBox.Show(r.Error ?? "로그인에 실패했습니다.", "KeepSync",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+        }
+        catch (Exception ex) { DebugLog.Error("Relogin 예외", ex); }
+        finally
+        {
+            _reloginPending = false;
+            if (resume)
+            {
+                PushState();
+                _engine.Start(_config.SyncSeconds);
+                _pullTimer.Start();
+                try { await _engine.SyncOnceAsync(); }
+                catch (Exception ex) { DebugLog.Error("재로그인 후 동기화 예외", ex); }
+                PushState();
+            }
+            else
+            {
+                PostToJs("status", new
+                {
+                    text = "로그인이 필요합니다. 트레이 메뉴의 '지금 동기화'로 다시 시도할 수 있습니다.",
+                });
+            }
+        }
     }
 }

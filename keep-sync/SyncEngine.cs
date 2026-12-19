@@ -25,6 +25,7 @@ public class SyncEngine : IDisposable
 
     public bool Running => _loopTask != null;
     public string LastError { get; private set; } = "";
+    private volatile bool _authExpired;
 
     public SyncEngine(ApiService api, LocalStore store)
     {
@@ -62,19 +63,26 @@ public class SyncEngine : IDisposable
 
     private void RaiseStatus(string s) => StatusLine?.Invoke(s);
 
+    private void NotifyAuthExpired()
+    {
+        _authExpired = true;
+        RaiseStatus("세션이 만료되었습니다. 다시 로그인하세요.");
+        AuthExpired?.Invoke();
+    }
+
     /// <summary>한 라운드 동기화. 수동 "지금 동기화" 버튼에서도 호출된다.</summary>
     public async Task SyncOnceAsync(CancellationToken token = default)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            // 1) 세션 확인
+            _authExpired = false;
+            // 1) 세션 확인. 서버는 미로그인 상태에서도 /api/auth 에 200 을 주므로 authed 필드까지 확인한다.
             var auth = await _api.ProbeAuthAsync().ConfigureAwait(false);
-            DebugLog.Info($"SyncOnce 프롭: ok={auth.Ok} status={auth.Status} expired={auth.AuthExpired} net={auth.NetworkError}");
-            if (auth.AuthExpired)
+            DebugLog.Info($"SyncOnce 프롭: ok={auth.Ok} authed={ApiService.IsAuthed(auth)} status={auth.Status} expired={auth.AuthExpired} net={auth.NetworkError}");
+            if (auth.AuthExpired || (auth.Ok && !ApiService.IsAuthed(auth)))
             {
-                RaiseStatus("세션이 만료되었습니다. 다시 로그인하세요.");
-                AuthExpired?.Invoke();
+                NotifyAuthExpired();
                 return;
             }
             if (auth.NetworkError)
@@ -96,6 +104,7 @@ public class SyncEngine : IDisposable
             DebugLog.Info("SyncOnce: pull 시작");
             changed |= await PullPhaseAsync(token).ConfigureAwait(false);
             DebugLog.Info("SyncOnce: pull 끝");
+            if (_authExpired) return; // pull 중 세션 만료 감지: 재로그인 흐름으로 넘어간다.
 
             LastError = "";
             int pending = _store.CountPending();
@@ -246,7 +255,12 @@ public class SyncEngine : IDisposable
         {
             token.ThrowIfCancellationRequested();
             var r = await _api.ListNotesAsync(view).ConfigureAwait(false);
-            if (r.AuthExpired) throw new OperationCanceledException(); // 상위에서 재로그인 처리
+            if (r.AuthExpired)
+            {
+                // 401: 세션 만료. 루프를 죽이지 않고 재로그인 이벤트만 알린다.
+                NotifyAuthExpired();
+                return changed;
+            }
             if (!r.Ok)
             {
                 if (r.NetworkError) RaiseStatus("오프라인: 서버 변경을 가져오지 못했습니다.");
