@@ -98,6 +98,9 @@ public class MainForm : Form
             _web.CoreWebView2.Settings.IsStatusBarEnabled = false;
             _web.CoreWebView2.Settings.AreDevToolsEnabled = false;
             _web.CoreWebView2.WebMessageReceived += OnWebMessage;
+            // 진단: 내비게이션 결과를 debug.log 로 남긴다. (JS 오류는 app.js 의 window.onerror 로 수집)
+            _web.CoreWebView2.NavigationCompleted += (_, ev) =>
+                DebugLog.Info($"NavigationCompleted: success={ev.IsSuccess} httpStatus={ev.HttpStatusCode} error={ev.WebErrorStatus}");
             _web.CoreWebView2.SetVirtualHostNameToFolderMapping(
                 "keepsync.local", AppPaths.WwwRoot,
                 CoreWebView2HostResourceAccessKind.DenyCors);
@@ -199,6 +202,8 @@ public class MainForm : Form
             using var doc = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
             var root = doc.RootElement;
             var cmd = root.TryGetProperty("cmd", out var c) ? c.GetString() : "";
+            // 진단: UI 에서 들어온 모든 명령을 남긴다.
+            DebugLog.Info($"WebMessage 수신: cmd={cmd}");
             switch (cmd)
             {
                 case "ready":
@@ -243,6 +248,13 @@ public class MainForm : Form
                     break;
                 case "logout":
                     Logout();
+                    break;
+                case "jsError":
+                    // app.js 의 window.onerror 에서 넘어온 JS 오류 기록
+                    var jm = root.TryGetProperty("message", out var jmm) ? jmm.GetString() ?? "" : "";
+                    var jf = root.TryGetProperty("file", out var jff) ? jff.GetString() ?? "" : "";
+                    var jl = root.TryGetProperty("line", out var jll) ? jll.GetInt32() : 0;
+                    DebugLog.Error($"JS 오류: {jm} ({jf}:{jl})");
                     break;
             }
         }

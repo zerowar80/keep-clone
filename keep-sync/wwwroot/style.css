@@ -1,4 +1,6 @@
 * { box-sizing: border-box; margin: 0; }
+/* hidden 속성을 CSS(display 등)가 덮어쓰지 못하게 강제한다. */
+[hidden] { display: none !important; }
 html, body { height: 100%; }
 body {
   font-family: "Segoe UI", "Malgun Gothic", sans-serif;

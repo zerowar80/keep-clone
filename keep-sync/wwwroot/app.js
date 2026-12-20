@@ -30,11 +30,20 @@
 
   window.chrome.webview.addEventListener("message", function (e) {
     var m;
-    try { m = JSON.parse(e.data); } catch (err) { return; }
+    // PostWebMessageAsJson 은 e.data 가 이미 객체로 오므로 문자열인 경우만 파싱한다.
+    try {
+      m = (typeof e.data === "string") ? JSON.parse(e.data) : e.data;
+    } catch (err) { return; }
+    if (!m || !m.type) return;
     if (m.type === "state") onState(m.data);
     else if (m.type === "status") setStatus(m.data.text);
     else if (m.type === "toast") toast(m.data.text);
     else if (m.type === "image") onImage(m.data);
+  });
+
+  // 진단: JS 런타임 오류를 C# 로 보내 debug.log 에 남긴다.
+  window.addEventListener("error", function (ev) {
+    try { send("jsError", { message: ev.message || "", file: ev.filename || "", line: ev.lineno || 0 }); } catch (e) { }
   });
 
   function onState(d) {
