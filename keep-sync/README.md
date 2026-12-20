@@ -24,13 +24,14 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 ```
 
 출력은 `bin\Release\net10.0-windows\win-x64\publish\`입니다.
-`e_sqlite3.dll`, `WebView2Loader.dll` 같은 네이티브 DLL이 exe 옆에 생성되므로
-배포할 때는 exe와 그 DLL들을 함께 압축해서 전달하면 됩니다.
+단일 파일 설정(`PublishSingleFile`)으로 publish하면 exe 하나만 나오므로
+그 exe를 배포 폴더에 담아 압축하면 됩니다.
 
 ## 실행
 
 `KeepSync.exe`를 더블클릭합니다. 첫 실행 시 로그인 창이 나타나며
-서버 주소 기본값은 `http://192.168.1.234:8080`이고 로그인 창에서 변경할 수 있습니다.
+서버 주소 기본값은 `https://keep.taila338ea.ts.net`이고 로그인 창에서 변경할 수 있습니다.
+서버는 Tailscale 전용으로 노출되므로 접속하려는 PC에서 Tailscale이 실행 중이어야 합니다.
 설정과 로컬 데이터베이스는 `%APPDATA%\KeepSync\`에 저장됩니다.
 동작 로그는 `%APPDATA%\KeepSync\debug.log`에 남습니다.
 

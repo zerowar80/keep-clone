@@ -28,7 +28,13 @@ public class CookieRec
 /// <summary>사용자 설정. config.json 으로 저장된다.</summary>
 public class AppConfig
 {
-    public string ServerUrl { get; set; } = "http://192.168.1.234:8080";
+    /// <summary>기본 서버 주소. 서버가 Tailscale 전용으로 전환되어 tailnet 주소로 접속한다.</summary>
+    public const string DefaultServerUrl = "https://keep.taila338ea.ts.net";
+
+    /// <summary>과거 LAN 기본 주소. 이 값이면 새 기본 주소로 자동 마이그레이션한다.</summary>
+    private const string LegacyLanUrl = "http://192.168.1.234:8080";
+
+    public string ServerUrl { get; set; } = DefaultServerUrl;
     public bool RememberPassword { get; set; } = true;
     public string Username { get; set; } = "";
     /// <summary>DPAPI(현재 사용자)로 암호화된 비밀번호. rememberPassword=true 일 때만 채워진다.</summary>
@@ -44,7 +50,14 @@ public class AppConfig
             {
                 var cfg = System.Text.Json.JsonSerializer.Deserialize<AppConfig>(
                     File.ReadAllText(AppPaths.ConfigFile), JsonOpts.Default);
-                if (cfg != null) return cfg;
+                if (cfg != null)
+                {
+                    // 옛 LAN 기본 주소에 머무르는 설치만 Tailscale 주소로 옮긴다.
+                    // 사용자가 직접 입력한 주소는 건드리지 않는다.
+                    if (string.Equals(cfg.ServerUrl, LegacyLanUrl, StringComparison.OrdinalIgnoreCase))
+                        cfg.ServerUrl = DefaultServerUrl;
+                    return cfg;
+                }
             }
         }
         catch

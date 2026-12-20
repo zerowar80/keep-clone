@@ -147,3 +147,13 @@ keep-sync-engine-test/ 동기화 엔진 종단간 테스트 하네스
 pip install -r requirements.txt
 cd app && python app.py        # http://localhost:8080
 ```
+
+## 현재 배포: Tailscale 전용 접근
+
+이 저장소의 실제 배포(Proxmox LXC CT 102)는 LAN 노출 없이 Tailscale로만 접속합니다.
+
+- CT 안에 tailscaled를 `--tun=userspace-networking` 모드로 설치 (컨테이너에 TUN 장치 없음)
+- gunicorn은 `127.0.0.1:8080`에만 바인딩 (`keep.service.d/loopback.conf` 오버라이드)
+- `tailscale serve --bg --https=443 8080`로 HTTPS 프록시, 주소는 `https://keep.taila338ea.ts.net`
+- 인증서/TLS는 tailscaled가 자동으로 관리
+- Windows 클라이언트(KeepSync) 기본 서버 주소도 같은 URL을 사용
