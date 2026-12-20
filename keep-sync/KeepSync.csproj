@@ -8,8 +8,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>KeepSync</AssemblyName>
     <RootNamespace>KeepSync</RootNamespace>
-    <Version>1.0.0</Version>
-    <FileVersion>1.0.0.0</FileVersion>
+    <Version>1.1.0</Version>
+    <FileVersion>1.1.0.0</FileVersion>
     <AssemblyTitle>KeepSync</AssemblyTitle>
     <Product>KeepSync</Product>
     <Description>keep-clone 서버 동기화 데스크톱 클라이언트</Description>

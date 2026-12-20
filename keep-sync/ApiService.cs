@@ -173,6 +173,40 @@ public class ApiService : IDisposable
 
     public Task<ApiResult> ProbeAuthAsync() => SendAsync(HttpMethod.Get, "/api/auth");
 
+    /// <summary>푸시 알림 주소로 테스트 알림을 전송한다.</summary>
+    public Task<ApiResult> TestWebhookAsync() => SendAsync(HttpMethod.Post, "/api/webhook/test");
+
+    /// <summary>다른 서버의 /api/auth 를 임시 클라이언트로 확인한다. 현재 세션은 그대로 유지된다.</summary>
+    public static async Task<ApiResult> ProbeUrlAsync(string serverUrl)
+    {
+        var url = (serverUrl ?? "").Trim().TrimEnd('/');
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return new ApiResult(false, 0, null, "서버 주소가 올바르지 않습니다 (http:// 또는 https://)");
+        using var http = new HttpClient(new HttpClientHandler
+        {
+            // 사설망 주소는 시스템 프록시를 우회한다.
+            UseProxy = !IsPrivateHost(uri.Host),
+        })
+        { Timeout = TimeSpan.FromSeconds(10) };
+        try
+        {
+            using var resp = await http.GetAsync(url + "/api/auth").ConfigureAwait(false);
+            var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            JsonNode? data = null;
+            try { data = JsonNode.Parse(text); } catch { /* JSON 이 아닌 응답은 그대로 둔다 */ }
+            return new ApiResult(resp.IsSuccessStatusCode, (int)resp.StatusCode, data);
+        }
+        catch (TaskCanceledException)
+        {
+            return new ApiResult(false, 0, null, "서버 응답 시간이 초과되었습니다", NetworkError: true);
+        }
+        catch (HttpRequestException)
+        {
+            return new ApiResult(false, 0, null, "서버에 연결할 수 없습니다", NetworkError: true);
+        }
+    }
+
     public async Task<ApiResult> LoginAsync(string username, string password)
     {
         var r = await SendAsync(HttpMethod.Post, "/api/login", Obj("username", username, "password", password));
@@ -184,6 +218,127 @@ public class ApiService : IDisposable
 
     public Task<ApiResult> ChangePasswordAsync(string current, string next) =>
         SendAsync(HttpMethod.Put, "/api/me", Obj("current_password", current, "password", next));
+
+    /// <summary>회원가입 (서버가 허용할 때만 성공한다). 성공 시 자동으로 로그인된다.</summary>
+    public Task<ApiResult> SignupAsync(string username, string password) =>
+        SendAsync(HttpMethod.Post, "/api/signup", Obj("username", username, "password", password));
+
+    /// <summary>서버 최초 설정: 관리자 계정을 만든다. 성공 시 자동으로 로그인된다.</summary>
+    public Task<ApiResult> SetupAsync(string username, string password) =>
+        SendAsync(HttpMethod.Post, "/api/setup", Obj("username", username, "password", password));
+
+    /// <summary>내 계정 수정 (비밀번호, 알림 주소 등).</summary>
+    public Task<ApiResult> UpdateMeAsync(JsonObject payload) =>
+        SendAsync(HttpMethod.Put, "/api/me", payload);
+
+    // ------------------------------------------------------------ 사용자 관리 (관리자)
+    public Task<ApiResult> ListUsersAsync() => SendAsync(HttpMethod.Get, "/api/users");
+
+    public Task<ApiResult> CreateUserAsync(string username, string password, bool isAdmin) =>
+        SendAsync(HttpMethod.Post, "/api/users",
+            Obj("username", username, "password", password, "is_admin", isAdmin));
+
+    public Task<ApiResult> UpdateUserAsync(int uid, JsonObject payload) =>
+        SendAsync(HttpMethod.Put, $"/api/users/{uid}", payload);
+
+    public Task<ApiResult> DeleteUserAsync(int uid) =>
+        SendAsync(HttpMethod.Delete, $"/api/users/{uid}");
+
+    // ------------------------------------------------------------ 백업 · 복원 (관리자)
+    public Task<ApiResult> ListBackupsAsync() => SendAsync(HttpMethod.Get, "/api/admin/backups");
+
+    public Task<ApiResult> RestoreLocalAsync(string name) =>
+        SendAsync(HttpMethod.Post, "/api/admin/restore/local", Obj("name", name));
+
+    /// <summary>서버에서 파일을 내려받아 로컬에 저장한다 (전체 백업 zip, JSON 내보내기 등).</summary>
+    public async Task<ApiResult> DownloadToAsync(string path, string savePath)
+    {
+        if (_http == null) return new ApiResult(false, 0, null, "서버 주소가 설정되지 않았습니다");
+        try
+        {
+            using var resp = await _http.GetAsync(path).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                string? error = null;
+                try
+                {
+                    var parsed = JsonNode.Parse(text);
+                    if (parsed is JsonObject obj && obj.TryGetPropertyValue("error", out var errNode))
+                        error = errNode?.GetValue<string>() ?? "요청 실패";
+                }
+                catch { }
+                return new ApiResult(false, (int)resp.StatusCode, null,
+                    error ?? $"서버 오류 (HTTP {resp.StatusCode})");
+            }
+            var bytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+            await File.WriteAllBytesAsync(savePath, bytes).ConfigureAwait(false);
+            return new ApiResult(true, (int)resp.StatusCode, null);
+        }
+        catch (TaskCanceledException)
+        {
+            return new ApiResult(false, 0, null, "서버 응답 시간이 초과되었습니다", NetworkError: true);
+        }
+        catch (HttpRequestException)
+        {
+            return new ApiResult(false, 0, null, "서버에 연결할 수 없습니다", NetworkError: true);
+        }
+        catch (IOException)
+        {
+            return new ApiResult(false, 0, null, "파일을 저장할 수 없습니다");
+        }
+    }
+
+    /// <summary>복원용 백업 zip 을 서버에 올린다 (multipart 필드: file).</summary>
+    public Task<ApiResult> UploadRestoreAsync(string zipPath) =>
+        UploadMultipartAsync("/api/admin/restore", "file", new[] { zipPath });
+
+    /// <summary>구글 테이크아웃 zip 들을 서버에 올린다 (multipart 필드: files).</summary>
+    public Task<ApiResult> ImportTakeoutAsync(IReadOnlyList<string> zipPaths) =>
+        UploadMultipartAsync("/api/admin/import/takeout", "files", zipPaths);
+
+    /// <summary>multipart/form-data 파일 업로드 공통 처리. 큰 파일 때문에 제한 없이 5분까지 기다린다.</summary>
+    private async Task<ApiResult> UploadMultipartAsync(string path, string field, IReadOnlyList<string> filePaths)
+    {
+        if (_http == null) return new ApiResult(false, 0, null, "서버 주소가 설정되지 않았습니다");
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        try
+        {
+            using var form = new MultipartFormDataContent();
+            foreach (var p in filePaths)
+            {
+                var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.Read);
+                form.Add(new StreamContent(fs), field, Path.GetFileName(p));
+            }
+            using var resp = await _http.PostAsync(path, form, timeoutCts.Token).ConfigureAwait(false);
+            var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            JsonNode? data = null;
+            string? error = null;
+            try
+            {
+                var parsed = JsonNode.Parse(text);
+                if (parsed is JsonObject obj && obj.TryGetPropertyValue("error", out var errNode))
+                    error = errNode?.GetValue<string>() ?? "요청 실패";
+                data = parsed;
+            }
+            catch { }
+            if (!resp.IsSuccessStatusCode && error == null)
+                error = $"서버 오류 (HTTP {resp.StatusCode})";
+            return new ApiResult(resp.IsSuccessStatusCode, (int)resp.StatusCode, data, error);
+        }
+        catch (OperationCanceledException)
+        {
+            return new ApiResult(false, 0, null, "서버 응답 시간이 초과되었습니다 (대용량 파일은 더 걸릴 수 있습니다)", NetworkError: true);
+        }
+        catch (HttpRequestException)
+        {
+            return new ApiResult(false, 0, null, "서버에 연결할 수 없습니다", NetworkError: true);
+        }
+        catch (IOException)
+        {
+            return new ApiResult(false, 0, null, "파일을 읽을 수 없습니다");
+        }
+    }
 
     // ------------------------------------------------------------ 메모
     public Task<ApiResult> ListNotesAsync(string view) =>

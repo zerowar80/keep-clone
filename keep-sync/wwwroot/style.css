@@ -70,11 +70,11 @@ body {
   border: 1px solid #dadce0; border-radius: 8px; padding: 8px 12px;
   width: 200px; font-size: 13px; outline: none; background: #fff;
 }
-#syncBtn {
+#syncBtn, #settingsBtn {
   border: 1px solid #dadce0; background: #fff; border-radius: 8px;
   padding: 8px 14px; font-size: 13px; cursor: pointer;
 }
-#syncBtn:hover { background: #f1f3f4; }
+#syncBtn:hover, #settingsBtn:hover { background: #f1f3f4; }
 
 /* ---------------- 메모 그리드 ---------------- */
 #grid {

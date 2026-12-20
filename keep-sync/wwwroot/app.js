@@ -275,6 +275,10 @@
     send("syncNow");
   });
 
+  document.getElementById("settingsBtn").addEventListener("click", function () {
+    send("openSettings");
+  });
+
   document.getElementById("labelAddBtn").addEventListener("click", function () {
     var name = prompt("새 라벨 이름:");
     if (name && name.trim()) send("labelCreate", { name: name.trim() });

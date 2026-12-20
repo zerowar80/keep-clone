@@ -79,6 +79,7 @@ public class MainForm : Form
         var menu = new ContextMenuStrip();
         menu.Items.Add("KeepSync 열기", null, (_, _) => RestoreFromTray());
         menu.Items.Add("지금 동기화", null, async (_, _) => { try { await _engine.SyncOnceAsync(); } catch { } });
+        menu.Items.Add("설정", null, (_, _) => OpenSettings());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("로그아웃", null, (_, _) => Logout());
         menu.Items.Add("종료", null, (_, _) => { _allowClose = true; Close(); });
@@ -249,6 +250,9 @@ public class MainForm : Form
                 case "logout":
                     Logout();
                     break;
+                case "openSettings":
+                    OpenSettings();
+                    break;
                 case "jsError":
                     // app.js 의 window.onerror 에서 넘어온 JS 오류 기록
                     var jm = root.TryGetProperty("message", out var jmm) ? jmm.GetString() ?? "" : "";
@@ -417,6 +421,111 @@ public class MainForm : Form
         if (_reloginPending || IsDisposed) return;
         _reloginPending = true;
         _ = ReloginAsync();
+    }
+
+    private bool _settingsPending;
+
+    private void OpenSettings()
+    {
+        if (_settingsPending || IsDisposed) return;
+        _settingsPending = true;
+        RestoreFromTray();
+        _ = OpenSettingsAsync();
+    }
+
+    /// <summary>설정 창을 열고 닫힌 뒤 결과를 적용한다. 창이 열려 있는 동안 동기화는 멈춘다.</summary>
+    private async Task OpenSettingsAsync()
+    {
+        DebugLog.Info("설정: 설정 창 열기");
+        _engine.Stop();
+        _pullTimer.Stop();
+        try
+        {
+            using var dlg = new SettingsForm(_config, _api);
+            dlg.ShowDialog(this);
+            await ApplySettingsResultAsync(dlg);
+        }
+        catch (Exception ex) { DebugLog.Error("설정 창 예외", ex); }
+        finally
+        {
+            _settingsPending = false;
+            PushState();
+            _engine.Start(_config.SyncSeconds);
+            _pullTimer.Start();
+            try { await _engine.SyncOnceAsync(); }
+            catch (Exception ex) { DebugLog.Error("설정 후 동기화 예외", ex); }
+            PushState();
+        }
+    }
+
+    /// <summary>설정 창이 남긴 결과(서버 전환/재동기화/동기화 주기)를 반영한다.</summary>
+    private async Task ApplySettingsResultAsync(SettingsForm dlg)
+    {
+        if (dlg.NewInterval > 0 && dlg.NewInterval != _config.SyncSeconds)
+        {
+            _config.SyncSeconds = dlg.NewInterval;
+            _pullTimer.Interval = Math.Max(10, dlg.NewInterval) * 1000;
+            _config.Save();
+            DebugLog.Info($"설정: 동기화 주기 {dlg.NewInterval}초로 변경");
+        }
+
+        if (dlg.ServerSwitched)
+        {
+            // 회원가입/계정 만들기로 전환 완료: 새 세션이 이미 활성화되어 있다.
+            Program.EnsureCacheForUser(_api, _config, _store);
+            PostToJs("toast", new { text = "서버 전환이 완료되었습니다." });
+            return;
+        }
+
+        if (dlg.NeedsLoginAfterSwitch)
+        {
+            // 기존 계정이 있는 서버로 전환: 로그인 창을 띄운다. 취소/실패하면 원래 서버로 되돌린다.
+            var oldUrl = dlg.OldServerUrl ?? _config.ServerUrl;
+            var oldCookies = dlg.OldCookies ?? _config.Cookies;
+            _config.ServerUrl = dlg.NewServerUrl ?? _config.ServerUrl; // 로그인 창에 새 주소 미리 채움
+            bool ok = false;
+            try
+            {
+                using var f = new LoginForm(_config);
+                if (f.ShowDialog(this) == DialogResult.OK)
+                {
+                    if (!Program.SwitchServerIfChanged(_api, f.ServerUrl))
+                        MessageBox.Show("서버 주소가 올바르지 않습니다.", "KeepSync",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    else
+                    {
+                        var r = await _api.LoginAsync(f.Username, f.Password);
+                        if (r.Ok) { Program.ApplyLoginResult(_api, _config, f); ok = true; }
+                        else
+                            MessageBox.Show(r.Error ?? "로그인에 실패했습니다.", "KeepSync",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+            }
+            catch (Exception ex) { DebugLog.Error("설정 전환 후 로그인 예외", ex); }
+
+            if (ok)
+            {
+                Program.EnsureCacheForUser(_api, _config, _store);
+                PostToJs("toast", new { text = "서버 전환이 완료되었습니다." });
+            }
+            else
+            {
+                DebugLog.Info("설정: 전환/로그인 취소 또는 실패 → " + oldUrl + " 복원");
+                try { _api.Configure(oldUrl, oldCookies); } catch { }
+                _config.ServerUrl = oldUrl;
+                _config.Cookies = oldCookies;
+                _config.Save();
+            }
+        }
+
+        if (dlg.FullResyncRequested)
+        {
+            // 복원으로 서버 데이터가 전부 바뀌었다: 로컬 캐시를 지우고 전체 다시 가져온다.
+            _store.WipeUserData();
+            Program.EnsureCacheForUser(_api, _config, _store);
+            PostToJs("toast", new { text = "복원 완료. 전체 데이터를 다시 가져옵니다." });
+        }
     }
 
     /// <summary>세션 만료 시 앱을 재시작하지 않고 이 앱 안에서 로그인 창을 다시 띄운다.</summary>
