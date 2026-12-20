@@ -14,10 +14,10 @@
       <span class="brand-name">KeepSync</span>
     </div>
     <nav id="views">
-      <button class="view-btn active" data-view="notes">메모</button>
-      <button class="view-btn" data-view="reminders">리마인더</button>
-      <button class="view-btn" data-view="archive">보관됨</button>
-      <button class="view-btn" data-view="trash">휴지통</button>
+      <button class="view-btn active" data-view="notes">메모<span class="cnt"></span></button>
+      <button class="view-btn" data-view="reminders">리마인더<span class="cnt"></span></button>
+      <button class="view-btn" data-view="archive">보관됨<span class="cnt"></span></button>
+      <button class="view-btn" data-view="trash">휴지통<span class="cnt"></span></button>
     </nav>
     <div class="label-head">
       <span>라벨</span>
@@ -25,8 +25,10 @@
     </div>
     <div id="labels"></div>
     <div id="sidebarFoot">
+      <div id="totalLine"></div>
       <div id="serverLine"></div>
       <div id="pendingLine"></div>
+    </div>
     </div>
   </aside>
 

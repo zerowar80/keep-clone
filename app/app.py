@@ -699,6 +699,30 @@ def list_notes():
     return jsonify(notes)
 
 
+@app.get("/api/counts")
+@login_required
+def note_counts():
+    """사이드바용 갯수: 전체(휴지통 제외)와 뷰별/라벨별 메모 수를 작게 보여준다."""
+    purge_trash()
+    uid = current_user()["id"]
+    rows = db().execute("SELECT trashed, archived, remind_at, labels FROM notes WHERE user_id=?", (uid,)).fetchall()
+    c = {"total": 0, "notes": 0, "reminders": 0, "archive": 0, "trash": 0, "labels": {}}
+    for r in rows:
+        if r["trashed"]:
+            c["trash"] += 1
+            continue
+        c["total"] += 1
+        if r["archived"]:
+            c["archive"] += 1
+        else:
+            c["notes"] += 1
+        if r["remind_at"] is not None:
+            c["reminders"] += 1
+        for lid in json.loads(r["labels"] or "[]"):
+            c["labels"][lid] = c["labels"].get(lid, 0) + 1
+    return jsonify(c)
+
+
 @app.get("/api/notes/<nid>")
 @login_required
 def get_note(nid):

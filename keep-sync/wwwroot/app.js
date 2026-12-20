@@ -117,6 +117,21 @@
     var pl = document.getElementById("pendingLine");
     pl.textContent = state.pending > 0 ? "전송 대기 " + state.pending + "건" : "모두 동기화됨";
 
+    // 갯수: 전체(휴지통 제외)와 뷰/라벨별 메모 수를 작게 보여준다.
+    var c = { notes: 0, reminders: 0, archive: 0, trash: 0 }, lc = {};
+    state.notes.forEach(function (n) {
+      if (n.trashed) { c.trash++; return; }
+      if (n.archived) c.archive++; else c.notes++;
+      if (n.remindAt) c.reminders++;
+      (n.labels || []).forEach(function (lid) { lc[lid] = (lc[lid] || 0) + 1; });
+    });
+    var total = c.notes + c.archive;
+    document.getElementById("totalLine").textContent = total ? "전체 메모 " + total + "개" : "";
+    document.querySelectorAll(".view-btn").forEach(function (b) {
+      var s = b.querySelector(".cnt");
+      if (s) s.textContent = c[b.dataset.view] ? String(c[b.dataset.view]) : "";
+    });
+
     var box = document.getElementById("labels");
     box.innerHTML = "";
     state.labels.forEach(function (l) {
@@ -124,6 +139,9 @@
       item.className = "label-item" + (state.view === "label:" + l.id ? " active" : "");
       var name = document.createElement("span");
       name.textContent = l.name;
+      var cnt = document.createElement("span");
+      cnt.className = "cnt";
+      cnt.textContent = lc[l.id] ? String(lc[l.id]) : "";
       var del = document.createElement("button");
       del.className = "del";
       del.textContent = "x";
@@ -135,6 +153,7 @@
         }
       });
       item.appendChild(name);
+      item.appendChild(cnt);
       item.appendChild(del);
       item.addEventListener("click", function () { setView("label:" + l.id); });
       box.appendChild(item);

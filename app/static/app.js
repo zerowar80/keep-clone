@@ -115,6 +115,7 @@ async function copyText(s) {
 /* ================================================================ state */
 let notes = [];
 let labels = [];
+let counts = { total: 0, notes: 0, reminders: 0, archive: 0, trash: 0, labels: {} };
 let view = 'notes';
 let q = '';
 let gridMode = localStorage.getItem('keep.grid') || 'grid';
@@ -1039,9 +1040,25 @@ async function loadNotes() {
     if (seq !== loadSeq) return;
     notes = data;
     render();
+    loadCounts();
   } catch (err) { if (err.status !== 401) toast(err.message); }
 }
 async function loadLabels() { labels = await api('/api/labels'); renderLabelNav(); }
+
+/* 사이드바 카운트: 전체/뷰/라벨별 갯수를 작게 보여준다. */
+async function loadCounts() {
+  try { counts = await api('/api/counts'); } catch (_) { return; }
+  updateNavCounts();
+}
+function updateNavCounts() {
+  document.querySelectorAll('#sidebar .nav-item[data-view]').forEach((a) => {
+    const v = a.dataset.view;
+    const n = v.startsWith('label:') ? (counts.labels[v.slice(6)] || 0) : (counts[v] || 0);
+    const s = a.querySelector('.nav-count');
+    if (s) s.textContent = n ? String(n) : '';
+  });
+  $('#navTotal').textContent = counts.total ? `전체 메모 ${counts.total}개` : '';
+}
 
 /* ================================================================ 모달 (문서 열기) */
 const modal = $('#modal'), modalCard = $('#modalCard');
@@ -1186,8 +1203,9 @@ $('#scrim').addEventListener('click', () => setSidebar(false));
 
 function renderLabelNav() {
   const box = $('#labelNav'); box.innerHTML = '';
-  labels.forEach((l) => box.append(h('a', { class: 'nav-item' + (view === 'label:' + l.id ? ' active' : ''), 'data-view': 'label:' + l.id }, ic('label'), h('span', { class: 'nav-label', text: l.name }))));
+  labels.forEach((l) => box.append(h('a', { class: 'nav-item' + (view === 'label:' + l.id ? ' active' : ''), 'data-view': 'label:' + l.id }, ic('label'), h('span', { class: 'nav-label', text: l.name }), h('span', { class: 'nav-count' }))));
   highlightNav();
+  updateNavCounts();
 }
 const TITLES = { archive: '보관처리됨', trash: '휴지통', reminders: '알림' };
 function highlightNav() {
@@ -1507,7 +1525,7 @@ $('#logoutBtn').addEventListener('click', async () => { await fetch('/api/logout
 /* ================================================================ boot */
 async function start() {
   renderComposer();
-  await Promise.all([loadLabels().catch(() => {}), loadNotes()]);
+  await Promise.all([loadLabels().catch(() => {}), loadNotes(), loadCounts()]);
   highlightNav();
   pollReminders();
   (window.requestIdleCallback || ((f) => setTimeout(f, 1500)))(() => loadCK().catch(() => {}));

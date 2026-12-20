@@ -30,13 +30,13 @@
 </header>
 
 <nav id="sidebar">
-  <a class="nav-item active" data-view="notes"><span data-icon="bulb"></span><span class="nav-label">메모</span></a>
-  <a class="nav-item" data-view="reminders"><span data-icon="bell"></span><span class="nav-label">알림</span></a>
+  <a class="nav-item active" data-view="notes"><span data-icon="bulb"></span><span class="nav-label">메모</span><span class="nav-count"></span></a>
+  <a class="nav-item" data-view="reminders"><span data-icon="bell"></span><span class="nav-label">알림</span><span class="nav-count"></span></a>
   <div id="labelNav"></div>
   <a class="nav-item" id="editLabelsBtn"><span data-icon="edit"></span><span class="nav-label">라벨 수정</span></a>
-  <a class="nav-item" data-view="archive"><span data-icon="archive"></span><span class="nav-label">보관처리됨</span></a>
-  <a class="nav-item" data-view="trash"><span data-icon="trash"></span><span class="nav-label">휴지통</span></a>
-  <div class="nav-footer"><a href="/api/export" class="nav-link">백업 내려받기 (JSON)</a></div>
+  <a class="nav-item" data-view="archive"><span data-icon="archive"></span><span class="nav-label">보관처리됨</span><span class="nav-count"></span></a>
+  <a class="nav-item" data-view="trash"><span data-icon="trash"></span><span class="nav-label">휴지통</span><span class="nav-count"></span></a>
+  <div class="nav-footer"><div class="nav-total" id="navTotal"></div><a href="/api/export" class="nav-link">백업 내려받기 (JSON)</a></div>
 </nav>
 <div id="scrim"></div>
 
