@@ -5,6 +5,9 @@ namespace KeepSync;
 
 internal static class Program
 {
+    /// <summary>두 번째 실행이 기존 인스턴스에게 "창을 앞으로" 요청할 때 쓰는 이벤트 이름.</summary>
+    private const string ShowWindowEventName = "KeepSync_ShowFromSecondLaunch";
+
     [STAThread]
     private static void Main()
     {
@@ -12,8 +15,17 @@ internal static class Program
         using var mutex = new Mutex(true, "KeepSync_SingleInstance", out bool createdNew);
         if (!createdNew)
         {
-            MessageBox.Show("KeepSync가 이미 실행 중입니다.\n트레이 아이콘을 확인하세요.",
-                "KeepSync", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            // 이미 실행 중: 메시지 상자를 띄우는 대신 기존 인스턴스에게 창을 앞으로 가져오라고 요청한다.
+            try
+            {
+                using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWindowEventName);
+                showEvent.Set();
+            }
+            catch
+            {
+                MessageBox.Show("KeepSync가 이미 실행 중입니다.\n트레이 아이콘을 확인하세요.",
+                    "KeepSync", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
             return;
         }
 
@@ -37,8 +49,27 @@ internal static class Program
         }
 
         DebugLog.Info("Main: MainForm 실행");
-        Application.Run(new MainForm(config, api, store, engine));
+        var form = new MainForm(config, api, store, engine);
+        StartShowWindowListener(form);
+        Application.Run(form);
         DebugLog.Info("Main: Application.Run 종료");
+    }
+
+    /// <summary>두 번째 실행의 "창 보여줘" 요청을 대기하다가 메인 창을 앞으로 가져오는 백그라운드 스레드.</summary>
+    private static void StartShowWindowListener(MainForm form)
+    {
+        var thread = new Thread(() =>
+        {
+            using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWindowEventName);
+            while (true)
+            {
+                if (!showEvent.WaitOne(1000)) continue;
+                try { form.BringToFrontFromSecondLaunch(); }
+                catch { /* 창이 이미 종료된 경우 무시 */ }
+            }
+        })
+        { IsBackground = true };
+        thread.Start();
     }
 
     /// <summary>저장된 쿠키/비밀번호로 자동 로그인. 실패하면 로그인 창을 띄운다.</summary>

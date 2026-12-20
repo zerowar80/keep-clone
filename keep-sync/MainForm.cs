@@ -404,6 +404,22 @@ public class MainForm : Form
         Activate();
     }
 
+    /// <summary>두 번째 실행 요청이 도착하면 호출: 감춰진/최소화된 창을 앞으로 가져온다.</summary>
+    public void BringToFrontFromSecondLaunch()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(new Action(BringToFrontFromSecondLaunch));
+            return;
+        }
+        RestoreFromTray();
+        // Activate 만으로는 뒤처진 창이 있을 수 있어 TopMost 를 켰다 껐다 한다.
+        TopMost = true;
+        TopMost = false;
+        Activate();
+    }
+
     private void Logout()
     {
         try { _api.LogoutAsync().GetAwaiter().GetResult(); } catch { }

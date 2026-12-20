@@ -32,6 +32,8 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 `KeepSync.exe`를 더블클릭합니다. 첫 실행 시 로그인 창이 나타나며
 서버 주소 기본값은 `https://keep.taila338ea.ts.net`이고 로그인 창에서 변경할 수 있습니다.
 서버는 Tailscale 전용으로 노출되므로 접속하려는 PC에서 Tailscale이 실행 중이어야 합니다.
+이미 실행 중일 때 다시 더블클릭하면 새 창 대신 기존 창이 앞으로 가져와진다
+(창을 닫으면 트레이로 숨겨지고, 트레이 아이콘 더블클릭으로 다시 열린다).
 설정과 로컬 데이터베이스는 `%APPDATA%\KeepSync\`에 저장됩니다.
 동작 로그는 `%APPDATA%\KeepSync\debug.log`에 남습니다.
 
