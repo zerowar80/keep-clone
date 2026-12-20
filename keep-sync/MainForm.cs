@@ -276,7 +276,8 @@ public class MainForm : Form
         var items = root.TryGetProperty("items", out var it) ? it.GetRawText() : "[]";
         var color = root.TryGetProperty("color", out var co) ? co.GetString() ?? "default" : "default";
         var labels = root.TryGetProperty("labels", out var la) ? la.GetRawText() : "[]";
-        _store.CreateLocal(title, content, type, items, color, labels, Guid.NewGuid().ToString("N"));
+        var size = root.TryGetProperty("size", out var sz) && sz.GetBoolean() ? 1 : 0;
+        _store.CreateLocal(title, content, type, items, color, labels, Guid.NewGuid().ToString("N"), size);
         await _engine.SyncOnceAsync();
         PushState();
     }
@@ -292,8 +293,9 @@ public class MainForm : Form
         var labels = root.TryGetProperty("labels", out var la) ? la.GetRawText() : "[]";
         var pinned = root.TryGetProperty("pinned", out var p) && p.GetBoolean() ? 1 : 0;
         var archived = root.TryGetProperty("archived", out var a) && a.GetBoolean() ? 1 : 0;
+        var size = root.TryGetProperty("size", out var sz) && sz.GetBoolean() ? 1 : 0;
         var session = root.TryGetProperty("session", out var s) ? s.GetString() ?? "" : "";
-        if (_store.ModifyLocal(id, title, content, type, items, color, labels, pinned, archived, session))
+        if (_store.ModifyLocal(id, title, content, type, items, color, labels, pinned, archived, size, session))
         {
             await _engine.SyncOnceAsync();
             PushState();

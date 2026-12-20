@@ -205,6 +205,7 @@ NEW_NOTE_COLUMNS = {
     "position": "REAL NOT NULL DEFAULT 0", "lock_hash": "TEXT", "remind_at": "REAL",
     "remind_repeat": "TEXT NOT NULL DEFAULT 'none'", "remind_notified": "INTEGER NOT NULL DEFAULT 0",
     "remind_ack": "INTEGER NOT NULL DEFAULT 0", "last_session": "TEXT",
+    "size": "INTEGER NOT NULL DEFAULT 0",
 }
 
 
@@ -604,6 +605,7 @@ def note_json(row, uid):
         "color": row["color"], "pinned": bool(row["pinned"]), "archived": bool(row["archived"]),
         "trashed": bool(row["trashed"]), "labels": json.loads(row["labels"]), "position": row["position"],
         "locked": locked, "unlocked": locked and not hidden,
+        "size": bool(row["size"]),
         "remind_at": row["remind_at"], "remind_repeat": row["remind_repeat"],
         "remind_ack": bool(row["remind_ack"]),
         "created_at": row["created_at"], "updated_at": row["updated_at"],
@@ -736,8 +738,8 @@ def create_note():
     _parse_remind(d, new)
     db().execute(
         "INSERT INTO notes (id,user_id,num,title,content,plain,type,items,color,pinned,archived,labels,images,"
-        "position,remind_at,remind_repeat,remind_notified,remind_ack,created_at,updated_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "position,remind_at,remind_repeat,remind_notified,remind_ack,size,created_at,updated_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (nid, uid, next_num(uid), str(d.get("title", ""))[:500], content, html_to_plain(content),
          "list" if d.get("type") == "list" else "text",
          json.dumps(clean_items(d.get("items", [])), ensure_ascii=False),
@@ -745,13 +747,14 @@ def create_note():
          1 if d.get("pinned") else 0, 1 if d.get("archived") else 0,
          json.dumps([x for x in d.get("labels", []) if x in labels_ok]),
          json.dumps([x for x in d.get("images", []) if x in uploads_ok]),
-         -now, new["remind_at"], new["remind_repeat"], new["remind_notified"], new["remind_ack"], now, now),
+         -now, new["remind_at"], new["remind_repeat"], new["remind_notified"], new["remind_ack"],
+         1 if d.get("size") else 0, now, now),
     )
     db().commit()
     return jsonify(note_json(db().execute("SELECT * FROM notes WHERE id=?", (nid,)).fetchone(), uid)), 201
 
 
-META_KEYS = {"pinned", "archived", "color", "labels", "remind_at", "remind_repeat", "_session"}
+META_KEYS = {"pinned", "archived", "color", "labels", "remind_at", "remind_repeat", "size", "_session"}
 
 
 def _snapshot(row):
@@ -790,6 +793,8 @@ def update_note(nid):
     for key in ("pinned", "archived"):
         if key in d:
             new[key] = 1 if d[key] else 0
+    if "size" in d:
+        new["size"] = 1 if d["size"] else 0
     if d.get("pinned") and "archived" not in d:
         new["archived"] = 0
     if d.get("archived") and "pinned" not in d:
@@ -822,7 +827,7 @@ def update_note(nid):
 
     cols = ["title", "content", "plain", "type", "items", "color", "pinned", "archived", "trashed", "trashed_at",
             "labels", "images", "remind_at", "remind_repeat", "remind_notified", "remind_ack", "last_session",
-            "updated_at"]
+            "size", "updated_at"]
     db().execute(f"UPDATE notes SET {','.join(c + '=?' for c in cols)} WHERE id=?", [new[c] for c in cols] + [nid])
     db().commit()
     return jsonify(note_json(db().execute("SELECT * FROM notes WHERE id=?", (nid,)).fetchone(), uid))

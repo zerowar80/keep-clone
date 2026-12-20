@@ -14,6 +14,7 @@ public class NoteRec
     public string Color = "default";
     public int Pinned;
     public int Archived;
+    public int Size;
     public int Trashed;
     public double? TrashedAt;
     public string LabelsJson = "[]";
@@ -79,6 +80,7 @@ public class LocalStore : IDisposable
               color TEXT NOT NULL DEFAULT 'default',
               pinned INTEGER NOT NULL DEFAULT 0,
               archived INTEGER NOT NULL DEFAULT 0,
+              size INTEGER NOT NULL DEFAULT 0,
               trashed INTEGER NOT NULL DEFAULT 0,
               trashed_at REAL,
               labels TEXT NOT NULL DEFAULT '[]',
@@ -98,6 +100,17 @@ public class LocalStore : IDisposable
             CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
             """;
         cmd.ExecuteNonQuery();
+        // 구버전 DB 마이그레이션: size 컬럼이 없으면 추가한다.
+        cmd.CommandText = "PRAGMA table_info(notes)";
+        bool hasSize = false;
+        using (var rd = cmd.ExecuteReader())
+            while (rd.Read())
+                if (rd.GetString(1) == "size") { hasSize = true; break; }
+        if (!hasSize)
+        {
+            cmd.CommandText = "ALTER TABLE notes ADD COLUMN size INTEGER NOT NULL DEFAULT 0";
+            cmd.ExecuteNonQuery();
+        }
     }
 
     private void Run(SqliteConnection conn, string sql, params (string Name, object? Value)[] ps)
@@ -186,6 +199,7 @@ public class LocalStore : IDisposable
         Color = rd["color"] as string ?? "default",
         Pinned = Convert.ToInt32(rd["pinned"]),
         Archived = Convert.ToInt32(rd["archived"]),
+        Size = Convert.ToInt32(rd["size"]),
         Trashed = Convert.ToInt32(rd["trashed"]),
         TrashedAt = rd["trashed_at"] is DBNull ? null : Convert.ToDouble(rd["trashed_at"]),
         LabelsJson = rd["labels"] as string ?? "[]",
@@ -211,7 +225,7 @@ public class LocalStore : IDisposable
     // ------------------------------------------------------------ 메모 생성/수정 (로컬)
     /// <summary>새 메모를 로컬에만 만든다 (전송은 state=1 로 동기화 때).</summary>
     public NoteRec CreateLocal(string title, string content, string type, string itemsJson,
-        string color, string labelsJson, string sessionId)
+        string color, string labelsJson, string sessionId, int size = 0)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var rec = new NoteRec
@@ -222,6 +236,7 @@ public class LocalStore : IDisposable
             Type = type == "list" ? "list" : "text",
             ItemsJson = itemsJson,
             Color = color,
+            Size = size,
             LabelsJson = labelsJson,
             Position = -now,
             CreatedAt = now,
@@ -240,16 +255,16 @@ public class LocalStore : IDisposable
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                INSERT INTO notes(id,title,content,type,items,images,color,pinned,archived,trashed,trashed_at,
+                INSERT INTO notes(id,title,content,type,items,images,color,pinned,archived,size,trashed,trashed_at,
                   labels,position,num,created_at,updated_at,locked,remind_at,remind_repeat,
                   local_state,local_updated_at,session_id)
-                VALUES(@id,@title,@content,@type,@items,@images,@color,@pinned,@archived,@trashed,@trashed_at,
+                VALUES(@id,@title,@content,@type,@items,@images,@color,@pinned,@archived,@size,@trashed,@trashed_at,
                   @labels,@position,@num,@created_at,@updated_at,@locked,@remind_at,@remind_repeat,
                   @local_state,@local_updated_at,@session_id)
                 ON CONFLICT(id) DO UPDATE SET
                   title=excluded.title, content=excluded.content, type=excluded.type, items=excluded.items,
                   images=excluded.images, color=excluded.color, pinned=excluded.pinned, archived=excluded.archived,
-                  trashed=excluded.trashed, trashed_at=excluded.trashed_at, labels=excluded.labels,
+                  size=excluded.size, trashed=excluded.trashed, trashed_at=excluded.trashed_at, labels=excluded.labels,
                   position=excluded.position, num=excluded.num, created_at=excluded.created_at,
                   updated_at=excluded.updated_at, locked=excluded.locked, remind_at=excluded.remind_at,
                   remind_repeat=excluded.remind_repeat, local_state=excluded.local_state,
@@ -264,6 +279,7 @@ public class LocalStore : IDisposable
             cmd.Parameters.AddWithValue("@color", n.Color);
             cmd.Parameters.AddWithValue("@pinned", n.Pinned);
             cmd.Parameters.AddWithValue("@archived", n.Archived);
+            cmd.Parameters.AddWithValue("@size", n.Size);
             cmd.Parameters.AddWithValue("@trashed", n.Trashed);
             cmd.Parameters.AddWithValue("@trashed_at", (object?)n.TrashedAt ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@labels", n.LabelsJson);
@@ -292,7 +308,7 @@ public class LocalStore : IDisposable
 
     /// <summary>로컬 편집 적용. state 가 0 이면 2(수정됨)로, 이미 대기 중이면 유지.</summary>
     public bool ModifyLocal(string id, string title, string content, string type, string itemsJson,
-        string color, string labelsJson, int pinned, int archived, string sessionId)
+        string color, string labelsJson, int pinned, int archived, int size, string sessionId)
     {
         var n = GetNote(id);
         if (n == null || n.IsLocal == false && n.Pending == false && n.Locked == 1) return false;
@@ -304,6 +320,7 @@ public class LocalStore : IDisposable
         n.Type = type == "list" ? "list" : "text";
         n.ItemsJson = itemsJson;
         n.Color = color;
+        n.Size = size;
         n.LabelsJson = labelsJson;
         n.Pinned = pinned;
         n.Archived = archived;
@@ -437,6 +454,7 @@ public class LocalStore : IDisposable
             ["color"] = n.Color,
             ["pinned"] = n.Pinned != 0,
             ["archived"] = n.Archived != 0,
+            ["size"] = n.Size != 0,
             ["trashed"] = n.Trashed != 0,
             ["trashedAt"] = n.TrashedAt,
             ["labels"] = JsonNode.Parse(n.LabelsJson) ?? new JsonArray(),
@@ -468,6 +486,7 @@ public class LocalStore : IDisposable
             Color = S("color") is var c && c.Length > 0 ? c : "default",
             Pinned = o["pinned"]?.GetValue<bool>() == true ? 1 : 0,
             Archived = o["archived"]?.GetValue<bool>() == true ? 1 : 0,
+            Size = o["size"]?.GetValue<bool>() == true ? 1 : 0,
             Trashed = o["trashed"]?.GetValue<bool>() == true ? 1 : 0,
             TrashedAt = DN("trashed_at") ?? DN("trashedAt"),
             LabelsJson = o["labels"]?.ToJsonString() ?? "[]",

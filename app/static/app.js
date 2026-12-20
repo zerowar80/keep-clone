@@ -43,6 +43,7 @@ const P = {
   link: 'M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z',
   copy: 'M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z',
   top: 'M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z',
+  width: 'M2 6h10v12H2V6zm12 2h8v8h-8V8z',
 };
 const svgStr = (n) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]}"/></svg>`;
 function ic(n) { const t = document.createElement('template'); t.innerHTML = svgStr(n); return t.content.firstChild; }
@@ -474,13 +475,13 @@ function payload(d) {
   const p = {
     title: d.title, content: d.type === 'text' ? d.content : '', type: d.type,
     items: d.type === 'list' ? d.items.filter((i) => i.text.trim()) : [],
-    color: d.color, pinned: d.pinned, archived: d.archived, labels: d.labels, images: d.images, _session: d._session,
+    color: d.color, pinned: d.pinned, archived: d.archived, size: !!d.size, labels: d.labels, images: d.images, _session: d._session,
   };
   if (d._remindDirty) { p.remind_at = d.remind_at ?? null; p.remind_repeat = d.remind_repeat || 'none'; }
   return p;
 }
 const newDraft = (type = 'text') => ({
-  title: '', content: '', type, items: [], color: 'default', pinned: false, archived: false,
+  title: '', content: '', type, items: [], color: 'default', pinned: false, archived: false, size: false,
   labels: view.startsWith('label:') ? [view.slice(6)] : [], images: [], remind_at: null, remind_repeat: 'none',
 });
 
@@ -790,6 +791,9 @@ function buildEditor(draft, opt = {}) {
       draft.archived = !draft.archived; if (draft.archived) draft.pinned = false;
       if (opt.onArchive) opt.onArchive(); else { drawToolbar(); drawPin(); changed(); }
     }));
+    bar.append(iconBtn('width', draft.size ? '메모 좁게' : '메모 넓게', () => {
+      draft.size = !draft.size; drawToolbar(); changed();
+    }, draft.size ? 'on' : ''));
     if (opt.onTrash) bar.append(iconBtn('trash', '삭제', opt.onTrash));
     if (!opt.isNew && draft.id) { const mb = iconBtn('more', '더보기', null); mb.addEventListener('click', () => openPopup(mb, moreMenu(mb))); bar.append(mb); }
     bar.append(h('button', { class: 'text-btn close-btn', type: 'button', text: '닫기', onclick: () => opt.onClose() }));
@@ -871,7 +875,7 @@ async function doRemindFromCard(n, at, rep) {
 }
 
 function buildCard(n) {
-  const card = h('div', { class: 'note' + (n.locked && !n.unlocked ? ' is-locked' : ''), 'data-color': n.color, 'data-id': n.id });
+  const card = h('div', { class: 'note' + (n.size ? ' wide' : '') + (n.locked && !n.unlocked ? ' is-locked' : ''), 'data-color': n.color, 'data-id': n.id });
   const hidden = n.locked && !n.unlocked;
 
   if (!hidden) n.images.slice(0, 1).forEach((name) => card.append(h('img', { class: 'note-img', src: '/uploads/' + name, alt: '', loading: 'lazy' })));
@@ -936,7 +940,12 @@ function buildCard(n) {
     labelBtn.addEventListener('click', (e) => { e.stopPropagation(); openPopup(labelBtn, labelPopup(n.labels, (ids) => { n.labels = ids; api('/api/notes/' + n.id, 'PUT', { labels: ids }); }), loadNotes); });
     const remindBtn = iconBtn('bell', '알림 설정', null);
     remindBtn.addEventListener('click', (e) => { e.stopPropagation(); openPopup(remindBtn, reminderPopup(n, (at, rep) => doRemindFromCard(n, at, rep))); });
-    tools.append(colorBtn, labelBtn, remindBtn);
+    const sizeBtn = iconBtn('width', n.size ? '메모 좁게' : '메모 넓게', (e) => {
+      e.stopPropagation();
+      n.size = !n.size; card.classList.toggle('wide', n.size); layoutGrid();
+      patch(n.id, { size: n.size });
+    }, n.size ? 'on' : '');
+    tools.append(colorBtn, labelBtn, remindBtn, sizeBtn);
     if (hidden) tools.append(iconBtn('lock', '잠금 해제', async (e) => { e.stopPropagation(); if (await promptUnlock(n)) loadNotes(); }));
     else if (n.locked) tools.append(iconBtn('lockOpen', '지금 잠그기', async (e) => { e.stopPropagation(); await api(`/api/notes/${n.id}/relock`, 'POST'); loadNotes(); }));
     tools.append(
@@ -980,6 +989,7 @@ function setupSort() {
 }
 async function onSortEnd(evt) {
   suppressClickUntil = Date.now() + 300;
+  layoutGrid();
   if (evt.oldIndex === evt.newIndex && evt.from === evt.to) return;
   const idsOf = (el) => [...el.children].map((c) => c.dataset.id).filter(Boolean);
   const ids = idsOf(evt.to);
@@ -1004,7 +1014,22 @@ function render() {
   if (empty) $('#emptyText').textContent = q ? EMPTY.search : view.startsWith('label:') ? EMPTY.label : EMPTY[view] || EMPTY.notes;
   $('#trashBanner').hidden = !(view === 'trash' && !empty);
   setupSort();
+  layoutGrid();
 }
+
+/* CSS 그리드 매서리: 카드 높이만큼 행 span 을 계산한다 (넓은 메모는 2열 span). */
+function layoutGrid() {
+  const rowH = 8, gap = 16;
+  [gridEl, pinnedGrid].forEach((el) => {
+    el.querySelectorAll('.note').forEach((card) => {
+      const hgt = card.getBoundingClientRect().height;
+      card.style.gridRowEnd = 'span ' + Math.max(1, Math.ceil((hgt + gap) / rowH));
+    });
+  });
+}
+document.addEventListener('load', (e) => { if (e.target && e.target.tagName === 'IMG') layoutGrid(); }, true);
+let gridLayoutTimer = null;
+window.addEventListener('resize', () => { clearTimeout(gridLayoutTimer); gridLayoutTimer = setTimeout(layoutGrid, 150); });
 
 let loadSeq = 0;
 async function loadNotes() {

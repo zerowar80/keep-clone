@@ -241,6 +241,7 @@ public class SyncEngine : IDisposable
         ["color"] = n.Color,
         ["pinned"] = n.Pinned != 0,
         ["archived"] = n.Archived != 0,
+        ["size"] = n.Size != 0,
         ["trashed"] = n.Trashed != 0,
         ["labels"] = JsonNode.Parse(n.LabelsJson) ?? new JsonArray(),
     };

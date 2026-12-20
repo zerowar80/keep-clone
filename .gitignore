@@ -1,3 +1,4 @@
 # .NET 빌드 산출물 (keep-sync 프로젝트)
 bin/
 obj/
+__pycache__/

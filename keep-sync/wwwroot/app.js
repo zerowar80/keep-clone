@@ -148,11 +148,31 @@
     grid.innerHTML = "";
     list.forEach(function (n) { grid.appendChild(noteCard(n)); });
     applyImages(grid);
+    layoutGrid();
+    grid.querySelectorAll("img").forEach(function (img) {
+      img.addEventListener("load", layoutGrid, { once: true });
+    });
   }
+
+  // CSS 그리드 매서리: 카드 높이만큼 행 span 을 계산한다 (넓은 메모는 2열 span).
+  function layoutGrid() {
+    var grid = document.getElementById("grid");
+    var rowH = 8, gap = 12;
+    grid.querySelectorAll(".note").forEach(function (card) {
+      var h = card.getBoundingClientRect().height;
+      card.style.gridRowEnd = "span " + Math.max(1, Math.ceil((h + gap) / rowH));
+    });
+  }
+
+  var gridLayoutTimer;
+  window.addEventListener("resize", function () {
+    clearTimeout(gridLayoutTimer);
+    gridLayoutTimer = setTimeout(layoutGrid, 150);
+  });
 
   function noteCard(n) {
     var card = document.createElement("div");
-    card.className = "note c-" + (n.color || "default");
+    card.className = "note c-" + (n.color || "default") + (n.size ? " wide" : "");
     card.dataset.id = n.id;
 
     if (n.title) {
@@ -237,10 +257,11 @@
   }
 
   function setImg(img, dataUrl) {
-    if (!dataUrl) { img.style.display = "none"; return; }
+    if (!dataUrl) { img.style.display = "none"; layoutGrid(); return; }
     img.src = dataUrl;
     img.style.background = "";
     img.style.minHeight = "";
+    layoutGrid();
   }
 
   function onImage(d) {
@@ -321,6 +342,7 @@
     renderColors(note ? (note.color || "default") : "default");
     document.getElementById("edPinBtn").classList.toggle("on", !!(note && note.pinned));
     document.getElementById("edArchiveBtn").classList.toggle("on", !!(note && note.archived));
+    document.getElementById("edSizeBtn").classList.toggle("on", !!(note && note.size));
 
     var trashBtn = document.getElementById("edTrashBtn");
     var restoreBtn = document.getElementById("edRestoreBtn");
@@ -356,6 +378,7 @@
           type: hasList ? "list" : "text",
           items: items,
           color: currentColor,
+          size: document.getElementById("edSizeBtn").classList.contains("on"),
           labels: [],
         });
       }
@@ -446,6 +469,7 @@
       labels: selectedLabels(),
       pinned: document.getElementById("edPinBtn").classList.contains("on"),
       archived: document.getElementById("edArchiveBtn").classList.contains("on"),
+      size: document.getElementById("edSizeBtn").classList.contains("on"),
       session: editor.session,
     };
   }
@@ -482,6 +506,9 @@
       btn.classList.toggle("on");
       scheduleSave();
     } else if (act === "archive") {
+      btn.classList.toggle("on");
+      scheduleSave();
+    } else if (act === "size") {
       btn.classList.toggle("on");
       scheduleSave();
     } else if (act === "label") {

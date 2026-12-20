@@ -43,11 +43,12 @@ var serverId = await ServerIdOf("첫 메모");
 Check(serverId.Length > 0 && store.GetNote(serverId) != null, "local row remapped to server id");
 
 // 3) 로컬 수정 -> push
-store.ModifyLocal(serverId, "수정된 제목", "<div>edited</div>", "text", "[]", "green", "[]", 1, 0, "sess1");
+store.ModifyLocal(serverId, "수정된 제목", "<div>edited</div>", "text", "[]", "green", "[]", 1, 0, 1, "sess1");
 await engine.SyncOnceAsync();
 var got = ((JsonArray)(await api.ListNotesAsync("notes")).Data!)[0]!.AsObject();
 Check(got["title"]!.GetValue<string>() == "수정된 제목", "update pushed (title)");
 Check(got["pinned"]!.GetValue<bool>(), "update pushed (pinned)");
+Check(got["size"]!.GetValue<bool>(), "update pushed (size)");
 
 // 4) 서버 측 변경 -> pull
 await api.UpdateNoteAsync(serverId, new JsonObject { ["title"] = "서버에서 바꿈" });
@@ -58,7 +59,7 @@ Check(localRow != null && localRow.Title == "서버에서 바꿈", "server chang
 // 5) 오프라인 큐: 연결 불가 서버로 전환 후 편집, 복귀 후 전송
 var savedCookies = api.ExportCookies();
 api.Configure("http://127.0.0.1:9");
-store.ModifyLocal(serverId, "오프라인 편집", "<div>off</div>", "text", "[]", "default", "[]", 1, 0, "sess2");
+store.ModifyLocal(serverId, "오프라인 편집", "<div>off</div>", "text", "[]", "default", "[]", 1, 0, 0, "sess2");
 await engine.SyncOnceAsync();
 Check(store.CountPending() == 1, "offline edit stays pending");
 api.Configure(baseUrl, savedCookies);
